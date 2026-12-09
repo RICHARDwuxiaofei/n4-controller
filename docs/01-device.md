@@ -12,7 +12,7 @@
 | 设备描述（BusReportedDeviceDesc） | `HOTSPOTEKUSB HID DEMO` |
 | **VID** | `0x6602` |
 | **PID** | `0x1001` |
-| 序列号 | `0300D0781831` |
+| 序列号 | `0300D0******` |
 | 型号代码（厂商软件内） | `20GBA9901`（`manifest.json` → `DeviceModel`） |
 | 内部设备名 | `MBox-N4`（`manifest.json` → `DeviceUUID`） |
 | 厂商软件 | StreamDock（Publisher: HotSpot，实测版本 3.10.203.0701） |
@@ -104,7 +104,7 @@ hidapi 枚举到的 path：
 | 列 `0` | 旋钮（`0,0` ~ `3,0` 依次是旋钮 1~4） |
 | 列 `1` / `2` | 两列按键，行进位 `0`~`4` |
 
-实测映射（`profiles/4141P1X9-.../manifest.json`）：
+实测映射（`profiles/<PROFILE-UUID>/manifest.json`）：
 
 | 坐标 | 部件 |
 |---|---|

@@ -2,11 +2,11 @@
 
 > **仓库**：<https://github.com/RICHARDwuxiaofei/n4-controller> （公开）
 >
-> 更新于 2026-12-09 23:55。**输入侧与输出侧（10 个 LCD 按键 + 底部 4 分区条屏）均已在本机 MBox-N4 (`6602:1001`) 上 100% 实测打通！**
+> 更新于 2026-12-10 00:30。**输入侧与输出侧（10 个 LCD 按键 + 底部 4 分区条屏）均已在本机 MBox-N4 (`6602:1001`) 上 100% 实测打通！**
 >
 > 之前的阻塞点（图像全落到底部条屏、按键全黑）已经定位并彻底修复，不需要再抓 USBPcap。
 >
-> **当前任务：写 GUI**（见第 9 节），把现在这个命令行程序变成正常的桌面程序。
+> **当前两个任务**：① 写 GUI（第 9 节）；② 读第 10 节，对「插件生态 / Discord」做出路线决策并留结论。
 
 ---
 
@@ -27,7 +27,8 @@
 
 **做**：一个常驻程序，按键按下 → 执行动作（跑脚本/发 HTTP/调 API/切场景）；旋钮 → 连续参数；条屏 → 任意自定义内容。
 
-**不做**：不兼容 Elgato `.sdPlugin` 插件生态。兼容它就意味着要写一个 Node 插件宿主，又回到 1.5GB 内存，那还不如用原厂软件。
+**不做**：默认不做 `.sdPlugin` 通用插件宿主——写一个 Node 插件宿主就回到 1.5GB 内存，不如直接用原厂软件。
+**但这不是最终结论**：用户明确问了"如果我要用之前那个 Discord 插件怎么办"，取舍分析在**第 10 节**，由接手人决策。
 
 **硬指标**：内存 < 50MB、启动 < 1 秒、单文件能跑。
 
@@ -113,7 +114,7 @@
 | 型号 | MBox-N4（MiraBox Stream Dock N4） |
 | 名称 | HOTSPOTEKUSB HID DEMO |
 | VID:PID | `6602:1001` |
-| 序列号 | `0300D0781831` |
+| 序列号 | `0300D0******`（已脱敏） |
 | 控制接口 | `MI_00`，interface 0，`usage_page = 0xFFA0` |
 | 键盘接口 | `MI_01`，interface 1，`0x0001:0x0006`（系统独占，打不开） |
 
@@ -366,6 +367,7 @@ Python 3.10+（代码用了 `int | None` 语法），实测环境 3.12。
 6. **热插拔自动重连**：运行中拔插设备后能自己恢复（现在需要重启程序）
 7. **导入原厂配置**（可选）：解析 `%APPDATA%\HotSpot\StreamDock\profiles\*.sdProfile\manifest.json`，一键迁移键位（见 `docs/03-config.md`）
 8. **动作类型扩展**：热键发送、执行命令/脚本、发 HTTP 请求
+9. **插件生态 / Discord**：**待你决策，见第 10 节**（三条路线 + 硬约束 + 验收标准都在那里）
 
 > **勘误备注**：早期文档里「`CRT`/`LIG`/`BAT`/`STP`/`LOG` 是 Elgato 的私有命令集，改 VID/PID 就能用 `python-elgato-streamdeck`」这一判断是**错的**。Elgato 实际用的是 `0x02 0x07` 二进制报告协议，MiraBox/Ajazz/VSDinside 用的是独立的 `CRT\0\0`（HotSpot / Mirajazz）协议；参考实现应以官方 [`MiraboxSpace/StreamDock-Device-SDK`](https://github.com/MiraboxSpace/StreamDock-Device-SDK) 和开源 [`4ndv/mirajazz`](https://github.com/4ndv/mirajazz) / [`ambiso/opendeck-akp05`](https://github.com/ambiso/opendeck-akp05) 为准。
 
@@ -396,7 +398,8 @@ Python 3.10+（代码用了 `int | None` 语法），实测环境 3.12。
 
 ### 9.3 不要做
 
-- 不要兼容 Elgato `.sdPlugin` 插件生态（会重新引入 Node 宿主，内存又回到 GB 级）
+- **默认不要**兼容 `.sdPlugin` 插件生态（会重新引入 Node 宿主，内存又回到 GB 级）——但这是可议的，
+  **先读第 10 节**，那里把「插件 / Discord 的取舍」交给接手人决策，结论以第 10 节为准
 - 不要引入 Electron / Tauri / 内嵌浏览器（这正是原厂 1.5GB 的病根）
 - 不要动协议层和 IO 层
 - 不要在主线程里跑设备循环（HID 读取是阻塞的，界面会卡死）
@@ -454,7 +457,111 @@ Python 3.10+（代码用了 `int | None` 语法），实测环境 3.12。
 
 ---
 
-## 10. 参考资料
+## 10. 插件生态与 Discord（待你决策，不要照抄结论）
+
+> **这一节不是任务书，是决策材料。** 用户原话：
+> 「为什么不要兼容之前的插件生态？我如果要用我之前那个 Discord 控制的插件怎么办？」
+>
+> 意思是：**既要内存别回到 GB 级，又不想丢掉 Discord 那些按键**。这两件事能不能同时成立，
+> 你来判断，并把结论写在本文末尾（第 10.7 节）。
+
+### 10.1 先把事实摆清楚（这些我已经查完，不用重查）
+
+用户机器上的 Discord 插件：`%APPDATA%\HotSpot\StreamDock\plugins\com.mirabox.streamdock.discord.sdPlugin`
+
+| 项 | 实际情况 |
+|---|---|
+| 动作数 | 14 个，全部带 PropertyInspector（麦克风静音 / 耳机静音 / 语音通道 / 文本通道 / 通知 / 用户音量 ×2 / 音量控制 / 语音板 / 设置音频设备 / 麦克风控制 / 耳机控制 / 摄像头 / 屏幕共享） |
+| 代码 | `plugin/index.mjs` 4.7 MB，里面**内嵌了完整的 `discord-rpc` 库** |
+| 通信 | **不走任何插件私有协议**，就是 Discord 官方本地 IPC：命名管道 `\\.\pipe\discord-ipc-0` |
+| 凭据 | `globalSettings.clientId` + `clientSecret`，**由用户自己在 Discord Developer Portal 建应用后填进去**（代码默认值是占位符 `'1234567'`） |
+| 日志证据 | `log/2026.12.9.log` 里 20:12 一直在正常读 `麦克风: false / 耳机: false`，说明这条链路在该机器上当前可用 |
+
+**也就是说：这个插件对 Discord 而言只是个 RPC 客户端外壳，它的价值不在"插件"，在"RPC 调用"。**
+
+### 10.2 Discord RPC 协议细节（实测 + 反编译已确认）
+
+| 项 | 值 |
+|---|---|
+| 管道 | `\\.\pipe\discord-ipc-0`，失败则依次试 `-1` … `-9` |
+| 帧格式 | 小端：`uint32 op` + `uint32 len` + `len` 字节 UTF-8 JSON |
+| op 码 | `0` HANDSHAKE / `1` FRAME / `2` CLOSE / `3` PING / `4` PONG |
+| 握手 | `{"v":1,"client_id":"<id>"}` |
+| 取 token | `POST https://discord.com/api/v10/oauth2/token`，`grant_type=client_credentials`，`Authorization: Basic base64(id:secret)`，`scope=identify rpc rpc.voice.read rpc.notifications.read rpc.voice.write rpc.video.write rpc.screenshare.write` |
+| 鉴权 | `{"cmd":"AUTHENTICATE","args":{"access_token":"..."},"nonce":"..."}`，成功回 application + user |
+| 读状态 | `GET_VOICE_SETTINGS` |
+| 改状态 | `SET_VOICE_SETTINGS`，参数 `mute` / `deaf` / `echo_cancellation` / `noise_suppression` / `automatic_gain_control` / `input.volume` 等 |
+| 订阅事件 | `SUBSCRIBE {"evt":"VOICE_SETTINGS_UPDATE"}` → 服务器主动 `DISPATCH` 推 `mute`/`deaf` 变化 |
+| 换频道 | `SELECT_VOICE_CHANNEL` / `GET_CHANNELS` |
+| **实测** | 本机 `discord-ipc-0` 存在，用假 `client_id:"0"` 握手 → `op=2, {"code":4000,"message":"Invalid Client ID"}`。**通道与协议本身是通的，只差真实凭据** |
+
+Python 侧不需要任何第三方库：`open(r"\\.\pipe\discord-ipc-0", "r+b", buffering=0)` 就能读写，
+`struct.pack("<II", op, len)` 组帧，`urllib.request` 取 token。
+
+### 10.3 三条路线，你选一条（或组合）
+
+| | 路线 | 工作量 | 内存代价 | 能拿到什么 | 主要风险 |
+|---|---|---|---|---|---|
+| **A** | **原生 Discord RPC 模块**（`src/discord_rpc.py`） | 约 250 行 / 半天 | +5 MB 左右 | 静音、耳机、状态回显、用户音量、切语音频道 | 需要 `client_id` + `client_secret`；Discord 改接口就失效 |
+| **B** | **热键模拟兜底**（`SendInput` 发 `Ctrl+Shift+M` / `Ctrl+Shift+D`） | 约 30 行 / 十分钟 | 0 | 只能"按下生效"，**拿不到状态**（键上灯不会亮） | 依赖 Discord 全局热键开启且没被别的软件占用 |
+| **C** | **通用 `.sdPlugin` 宿主** | 1~2 周 | 回到 1 GB 级 | 27 个插件全兼容 | 下面 10.5 单独说 |
+
+**A + B 组合**（推荐候选，不是结论）：主体走 A，Discord 没启动/鉴权失败时自动降级 B，并提示"仅热键模式"。
+
+### 10.4 任何路线都不能破的硬约束
+
+1. 空闲内存 **< 150 MB**（对齐 9.7 验收标准，当前基线 79 MB）
+2. **不引入常驻 Chromium / Electron / CEF**。若某条路线必须渲染 HTML（比如插件配置页），
+   只能"按需起 WebView2、用完立即销毁"，不允许随程序常驻
+3. **不引入常驻 node 运行时**（原厂 27 个插件 → 8 个 node20 + 86 个 CefViewWing 就是这么来的）
+4. **凭据只进 `config.json`**（已 gitignore）。不许硬编码、不许提交、不许写进日志明文
+5. **设备独占**：宿主类实现绝不能重复打开 HID；已有 `src/device.py` 是唯一入口
+6. 不许为了插件改动 `src/protocol.py` / `src/device.py` 的既有行为
+
+### 10.5 如果你倾向 C（宿主），这是它的真实边界
+
+- **只做 headless 宿主**：不实现 PropertyInspector。插件设置从已有的 profile
+  `manifest.json` 的 `Settings` 字段读（见 `docs/03-config.md`），用户在原厂软件里配一次即可
+- 这样能跑「已有配置、不需要改设置」的插件：VSCode、Unity 这类大概率可行
+- 仍需实现：WebSocket 插件协议（registerPlugin / setImage / keyDown / dialRotate…）、
+  每个插件拉一个 node 进程、base64 PNG → 设备 JPEG 的转换
+- **代价**：node 进程无法回收，插件多了内存必然上去。C 与 10.4 第 1 条天然冲突——
+  选 C 就得同时声明"放宽内存预算到多少"，别偷偷破线
+
+### 10.6 做决定前先问清楚这几件事
+
+1. 用户实际会按的插件有几个？**< 3 个且都是 Discord/OBS 类 → A/B 够了；≥ 5 个跨生态 → 才考虑 C**
+2. 能否接受一次性去 Developer Portal 填 `client_id` / `client_secret`？（A 的前提）
+3. 150 MB 内存预算是硬指标还是软指标？
+4. 需要图形化配置插件参数的界面吗？（需要 → C 的成本再翻倍）
+
+### 10.7 结论写在这里（接手人填写）
+
+```
+决策：
+理由：
+放宽的约束（如有）：
+未做的部分及原因：
+```
+
+### 10.8 验收标准（若实现 Discord 功能）
+
+- [ ] 按静音键，**Discord 里**麦克风图标变红（不是系统麦克风静音）
+- [ ] 再按恢复，键上图标/文字/颜色跟着变 —— 状态来自 `VOICE_SETTINGS_UPDATE`，不是本地猜测
+- [ ] Discord 未启动时按下 → 明确提示"Discord 未运行"，程序不崩、不卡
+- [ ] 关掉 Discord 再重开，程序能自动重连（不需要重启）
+- [ ] 空闲内存仍 < 150 MB
+- [ ] `config.json` 里没有明文凭据外泄到日志或仓库
+
+### 10.9 参考资料
+
+- `discord-rpc` 官方文档（RPC 命令与事件全集）：https://discord.com/developers/docs/topics/rpc
+- OAuth2 client_credentials：https://discord.com/developers/docs/topics/oauth2
+- 本机可对照的原厂实现（含完整协议栈，4.7 MB 的 `index.mjs`，直接搜 `SET_VOICE_SETTINGS` 即可）
+
+---
+
+## 11. 参考资料
 
 | 项目 | 语言 | 价值 |
 |---|---|---|
@@ -471,6 +578,6 @@ Python 3.10+（代码用了 `int | None` 语法），实测环境 3.12。
 
 ---
 
-## 11. 免责
+## 12. 免责
 
 协议信息来自公开社区逆向项目与本机实测，仅用于个人设备的互操作性开发。用户态 HID 操作最坏结果是画面花掉、设备要重插，不会变砖。测试时务必先退掉 StreamDock，两边抢设备会失败。

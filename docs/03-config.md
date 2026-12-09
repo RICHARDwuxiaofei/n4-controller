@@ -26,7 +26,7 @@
 
 | 配置档名 | 目录 UUID | 动作数 |
 |---|---|---|
-| 场景 1 | `4141P1X9-B26L-L348-8C77-H1722X52084A` | 14（含 2 页） |
+| 场景 1 | `<PROFILE-UUID>` | 14（含 2 页） |
 | Photoshop | `9CF02L00-A955-SIF2-BO82-MFPC4SW2V4U2` | 14 |
 | 常用网站 | `BMO0G964-Q5KE-0Q16-6AK2-Y2CX3640R3G1` | 14 |
 | 直播 OBS 控制 | `F719SCNC-22E6-VFKF-R13C-1GPNNWN852W2` | 14 |
@@ -44,12 +44,12 @@
   "Version": "1.0",
   "DeviceUUID": "MBox-N4",
   "DeviceModel": "20GBA9901",
-  "DeviceSerialNumber": "0300D0781831",
+  "DeviceSerialNumber": "0300D0******",
   "Current": null,
   "Pages": {
     "Current": "7V9A3VLQ-F805-409E-13O2-YHDCJ0Q3VS83.sdProfile",
     "Pages": [
-      "4141P1X9-B26L-L348-8C77-H1722X52084A.sdProfile",
+      "<PROFILE-UUID>.sdProfile",
       "7V9A3VLQ-F805-409E-13O2-YHDCJ0Q3VS83.sdProfile"
     ]
   },
@@ -135,12 +135,12 @@
 ipId=1145673
 
 [DeviceBrightness]
-MBox-N40300D0781831=75        ; 键名 = 型号 + 序列号，值 = 亮度 0~100
+MBox-N40300D0******=75        ; 键名 = 型号 + 序列号，值 = 亮度 0~100
 StreamDock%5B293S%5D=25       ; 另一台设备（293S），注意方括号被 URL 编码了
 
-[MBox%20N40300D0781831DeviceConfig]
+[MBox%20N40300D0******DeviceConfig]
 DeviceUUID=MBox-N4
-sdProfileName=4141P1X9-B26L-L348-8C77-H1722X52084A.sdProfile
+sdProfileName=<PROFILE-UUID>.sdProfile
 sdProfilePath=...
 ```
 
