@@ -1,0 +1,39 @@
+{
+  "_说明": "这是通用配置示例，随仓库分发。想改自己的设置请复制成 config.json（该文件不会入库）。",
+
+  "device": {
+    "_说明": "设备标识与初始显示参数",
+    "vid": 26114,
+    "pid": 4097,
+    "brightness": 75,
+    "step": 5
+  },
+
+  "obs": {
+    "_说明": "OBS WebSocket 连接。端口/密码会自动从 OBS 自己的配置文件读取，这里一般不用填。",
+    "host": "127.0.0.1",
+    "port": 4455,
+    "password": "",
+    "scenes": [
+      "Scene 1",
+      "Scene 2",
+      "Scene 3",
+      "Scene 4"
+    ]
+  },
+
+  "icons": {
+    "_说明": "自定义按键图标。dir 指向一个图片目录，留空则用内置文字渲染。文件名按需填，不填即跳过。",
+    "dir": "",
+    "scene1_on": "",
+    "scene1_off": "",
+    "scene2_on": "",
+    "scene2_off": ""
+  },
+
+  "ui": {
+    "_说明": "界面行为（GUI 版生效）",
+    "tray": true,
+    "start_minimized": false
+  }
+}

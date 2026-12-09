@@ -1,0 +1,8 @@
+# 运行期依赖
+hidapi>=0.14.0          # USB HID 访问（import hid）
+Pillow>=10.0.0          # 按键图 / 条屏图渲染与 JPEG 编码
+obsws-python>=1.8.0     # OBS Studio WebSocket v5 控制
+pycaw>=20240210         # Windows 系统音量 / 麦克风控制
+
+# 开发期依赖
+pytest>=8.0.0

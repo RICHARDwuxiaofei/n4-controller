@@ -1,0 +1,33 @@
+# ---------------------------------------------------------------- Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+build/
+dist/
+
+# ---------------------------------------------------------------- 个人配置
+# config.json 是每台机器自己的设置（场景名、自定义图标路径、OBS 密码等）
+# 仓库里只保留通用示例 config.example.json
+config.json
+config.local.json
+*.local.json
+
+# ---------------------------------------------------------------- 本地产物
+*.log
+logs/
+captures/
+tmp/
+*.pcap
+*.pcapng
+screenshots/
+
+# ---------------------------------------------------------------- 编辑器 / 系统
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
