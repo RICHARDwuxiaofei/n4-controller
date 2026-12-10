@@ -20,6 +20,9 @@ SNAPSHOT = ROOT / "runtime" / "status.json"
 LIVE_SNAPSHOT = ROOT / "runtime" / "status-live.json"
 OFF_INBOX = ROOT / "private" / "port-off"
 OFF_KNOBS = {3: "c3", 4: "a"}
+DOUBLE_PRESS_MIN = 0.12  # Reject duplicate press-only HID frames.
+DOUBLE_PRESS_MAX = 0.9
+CONFIRM_HINTS = {True: "再按关闭", False: "再按开启"}
 OFF_LABELS = {"on": "已开启", "already_on": "已开启", "off": "已关闭", "already_off": "已关闭", "shared": "共用保护",
               "unavailable": "未就绪", "failed": "未确认"}
 UUID_HEX = re.compile(r"[0-9a-f]{32}")
@@ -77,7 +80,20 @@ def small_json(path):
         return {}
 
 
-def enqueue_port_off(port, state, *, inbox=OFF_INBOX, now=None, toggle=False):
+def control_session(inbox=OFF_INBOX, *, now=None, toggle=False):
+    now = time.time() if now is None else now
+    marker = small_json(inbox / "session.json")
+    stamp, session = marker.get("updated_at"), marker.get("session", "")
+    if (type(marker.get("version")) is not int or marker["version"] != 1
+            or not isinstance(session, str) or UUID_HEX.fullmatch(session) is None
+            or type(stamp) not in (float, int) or not 0 <= now - stamp < 8
+            or (toggle and marker.get("two_way") is not True)):
+        return None
+    return session
+
+
+def enqueue_port_off(port, state, *, inbox=OFF_INBOX, now=None, toggle=False,
+                     expected_enabled=None, expected_session=None):
     if port not in OFF_KNOBS.values() or state.get("source") != "live":
         return None, "仅只读"
     rows = state.get("ports", {})
@@ -90,19 +106,17 @@ def enqueue_port_off(port, state, *, inbox=OFF_INBOX, now=None, toggle=False):
     now = time.time() if now is None else now
     if type(state.get("updated_at")) not in (float, int) or not 0 <= now - state["updated_at"] < 8:
         return None, "读数过期"
-    marker=small_json(inbox / "session.json")
-    stamp, session = marker.get("updated_at"), marker.get("session", "")
-    if (type(marker.get("version")) is not int or marker["version"] != 1
-            or not isinstance(session, str) or UUID_HEX.fullmatch(session) is None
-            or type(stamp) not in (float, int) or not 0 <= now - stamp < 8):
+    session = control_session(inbox, now=now, toggle=toggle)
+    if session is None:
         return None, "未解锁"
-    enable = False
-    if toggle:
-        if marker.get("two_way") is not True:
-            return None, "未解锁"
-        if type(row.get("enabled")) is not bool:
-            return None, "开关未知"
-        enable = not row["enabled"]
+    if expected_session is not None and expected_session != session:
+        return None, "请重新双击"
+    enabled = row.get("enabled")
+    if expected_enabled is not None and enabled is not expected_enabled:
+        return None, "状态已变"
+    if toggle and type(enabled) is not bool:
+        return None, "开关未知"
+    enable = toggle and enabled is False
     ask_id = uuid.uuid4().hex
     temp = inbox / (ask_id + ".pending")
     output = inbox / (ask_id + ".json")
@@ -191,7 +205,8 @@ def long_strip(state, renderer):
             tag_font = renderer.get_font(14)
         if draw.textlength(tag, font=tag_font) > 96:
             tag = "协议未知"
-        draw.text((right, 22), tag, font=tag_font, fill=color, anchor="rm")
+        notice_color = (255, 213, 142) if tag in CONFIRM_HINTS.values() else color
+        draw.text((right, 22), tag, font=tag_font, fill=notice_color, anchor="rm")
         if shared:
             main, detail = "合并至 C3", "不单独计量"
             font = renderer.get_font(26)
@@ -239,6 +254,8 @@ def mixin(app, renderer, snapshot_reader=None, start_on_charger=False, allow_por
             self._off_requests = {}
             self._off_notices = {}
             self._off_last_input = {}
+            self._off_last_button = {}
+            self._off_arm = None
             if start_on_charger:
                 self.page = self._charger_page_index(len(super()._current_profile()["pages"]))
 
@@ -254,19 +271,61 @@ def mixin(app, renderer, snapshot_reader=None, start_on_charger=False, allow_por
         def _on_charger_page(self):
             return bool(self._current_page_data().get("_cuktech"))
 
+        def _clear_off_arm(self):
+            if getattr(self, "_off_arm", None) is not None:
+                self._off_arm = None
+                self._charger_next_read = 0
+
+        def _switch_page(self, sd, target_page):
+            self._clear_off_arm()
+            return super()._switch_page(sd, target_page)
+
+        def handle_touch_tap(self, sd, zone):
+            if self._on_charger_page():
+                self._clear_off_arm()
+                return
+            return super().handle_touch_tap(sd, zone)
+
         def handle_knob_press(self, sd, knob, pressed):
             if not self._on_charger_page():
+                self._clear_off_arm()
                 return super().handle_knob_press(sd, knob, pressed)
-            if not pressed or not allow_port_off or knob not in OFF_KNOBS or snapshot_reader is None:
+            if not pressed:
+                return
+            if not allow_port_off or knob not in OFF_KNOBS or snapshot_reader is None:
+                self._clear_off_arm()
                 return
             port = OFF_KNOBS[knob]
             now_mono = time.monotonic()
-            # Ordinary N4 can emit press-only events. This debounce cannot trigger on release.
             if port in self._off_requests or now_mono - self._off_last_input.get(port, -100.0) < 1.5:
+                self._clear_off_arm()
                 return
+
+            armed = self._off_arm
+            last_button = self._off_last_button.get(port)
+            self._off_last_button[port] = now_mono
+            if last_button is not None and now_mono - last_button < DOUBLE_PRESS_MIN:
+                return  # Continuous duplicate HID frames never accumulate into a double press.
+            state = snapshot_reader()
+            enabled = state.get("ports", {}).get(port, {}).get("enabled")
+            session = control_session(toggle=allow_port_toggle)
+            if state.get("source") != "live" or state.get("status") != "ready" or type(enabled) is not bool or session is None:
+                self._clear_off_arm()
+                self._off_notices[port] = ("未就绪", now_mono + 3)
+                self._charger_next_read = 0
+                return
+
+            if (not armed or armed[0] != port or now_mono - armed[1] > DOUBLE_PRESS_MAX
+                    or armed[2] is not enabled or armed[3] != session):
+                self._off_notices.pop(port, None)
+                self._off_arm = (port, now_mono, enabled, session)
+                self._charger_next_read = 0
+                return
+
+            self._clear_off_arm()
             self._off_last_input[port] = now_mono
-            options = {"toggle": True} if allow_port_toggle else {}
-            request, notice = enqueue_port_off(port, snapshot_reader(), **options)
+            request, notice = enqueue_port_off(port, state, toggle=allow_port_toggle,
+                                               expected_enabled=enabled, expected_session=session)
             if request is not None:
                 self._off_requests[port] = request
             self._off_notices[port] = (notice, now_mono + (12 if request is not None else 4))
@@ -282,6 +341,13 @@ def mixin(app, renderer, snapshot_reader=None, start_on_charger=False, allow_por
                     self._off_requests.pop(port, None)
                     self._off_notices[port] = (notice, current + 5)
             notices = {p: msg for p, (msg, deadline) in self._off_notices.items() if deadline >= current}
+            if self._off_arm:
+                port, at, enabled, _ = self._off_arm
+                if current - at >= DOUBLE_PRESS_MAX:
+                    self._off_arm = None
+                elif state.get("source") == "live" and state.get("status") == "ready":
+                    notices[port] = CONFIRM_HINTS[enabled] if allow_port_toggle else CONFIRM_HINTS[True]
+                    self._charger_next_read = min(getattr(self, "_charger_next_read", current + 1.0), at + DOUBLE_PRESS_MAX)
             return {**state, "_off_notice": notices}
 
         def _render_single_key(self, sd, key, refresh=True):
@@ -312,6 +378,7 @@ def mixin(app, renderer, snapshot_reader=None, start_on_charger=False, allow_por
             if self._on_charger_page():
                 self._put_charger_banner(sd, self._charger_frames()[1], refresh)
                 return
+            self._clear_off_arm()
             self._charger_banner_device = None
             super().render_all_strips(sd, refresh=refresh)
 
@@ -329,6 +396,7 @@ def mixin(app, renderer, snapshot_reader=None, start_on_charger=False, allow_por
         def _tick_player(self, sd):
             super()._tick_player(sd)
             if not self._on_charger_page():
+                self._clear_off_arm()
                 return
             keys, banner = self._charger_frames()
             key = keys[TOTAL_KEY]

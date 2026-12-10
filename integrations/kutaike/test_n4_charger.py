@@ -103,31 +103,108 @@ class RendererTests(unittest.TestCase):
             app.render_all_strips(screen)
             self.assertEqual(screen.calls[-1], ("stock-all", True))
 
-    def test_knob_off_scope_and_pressed_edge(self):
+    def _click_fixture(self, *, toggle=True, active=True):
         class Stock:
             def _current_profile(self):
-                return {"pages": [{"name":"Stock"}]}
+                return {"pages": [{"name": "Stock"}]}
             def _current_page_data(self):
                 return self._current_profile()["pages"][self.page]
             def handle_knob_press(self, sd, knob, pressed):
-                sd.append((knob, pressed))
-        s = SimpleNamespace(N4App=Stock)
-        stock_events = []
-        app = n4.mixin(s, None, lambda: {}, allow_port_off=True)()
-        readonly = n4.mixin(s, None, lambda: {}, allow_port_off=False)()
-        with patch.object(n4, "enqueue_port_off", return_value=(("d"*32, "a"*32, 12), "queued")) as enqueue:
-            app.page = 0
-            app.handle_knob_press(stock_events, 3, True)
-            readonly.page = app.page = 1
-            for knob, pressed in ((1, True), (2, True), (3, False), (4, False)):
-                app.handle_knob_press(stock_events, knob, pressed)
-            readonly.handle_knob_press(stock_events, 3, True)
+                sd.append(("knob", knob, pressed))
+            def handle_touch_tap(self, sd, zone):
+                sd.append(("touch", zone))
+            def _switch_page(self, sd, page):
+                self.page = page
+        state = dict(source="live", status="ready", ports={
+            "c3": {"enabled": True}, "a": {"enabled": False},
+        })
+        instance = n4.mixin(SimpleNamespace(N4App=Stock), None, lambda: state,
+                            allow_port_off=active and not toggle, allow_port_toggle=active and toggle)()
+        instance.page = 1
+        return instance, state, []
+
+    def test_single_release_and_burst_never_send_but_real_double_press_does(self):
+        app, state, stock = self._click_fixture()
+        with patch.object(n4, "control_session", return_value="s"), \
+             patch.object(n4, "enqueue_port_off", return_value=(("d"*32, "a"*32, 12), "queued")) as enqueue, \
+             patch.object(n4.time, "monotonic") as mono:
+            mono.return_value = 10
+            app.handle_knob_press(stock, 3, True)
+            self.assertEqual(app._read_charger_display(10)["_off_notice"]["c3"], "再按关闭")
+            for stamp in (10.05, 10.10, 10.15):
+                mono.return_value = stamp
+                app.handle_knob_press(stock, 3, True)
+                app.handle_knob_press(stock, 3, False)
             self.assertEqual(enqueue.call_count, 0)
-            app.handle_knob_press(stock_events, 3, True)
-            app.handle_knob_press(stock_events, 3, True)
-            app.handle_knob_press(stock_events, 4, True)
-            self.assertEqual([c.args[0] for c in enqueue.call_args_list], ["c3","a"])
-            self.assertEqual(stock_events, [(3, True)])
+            mono.return_value = 10.40
+            app.handle_knob_press(stock, 3, True)
+            enqueue.assert_called_once_with("c3", state, toggle=True, expected_enabled=True, expected_session="s")
+            mono.return_value = 10.65
+            app.handle_knob_press(stock, 3, True)
+            self.assertEqual(enqueue.call_count, 1)
+
+    def test_other_knob_timeout_touch_and_page_cancel(self):
+        app, state, stock = self._click_fixture()
+        with patch.object(n4, "control_session", return_value="s"), \
+             patch.object(n4, "enqueue_port_off", return_value=(None, "test")) as enqueue, \
+             patch.object(n4.time, "monotonic") as mono:
+            def tap(stamp, knob):
+                mono.return_value = stamp
+                app.handle_knob_press(stock, knob, True)
+            tap(10.0, 3)
+            tap(10.3, 4)
+            self.assertEqual(app._read_charger_display(10.3)["_off_notice"], {"a": "再按开启"})
+            self.assertEqual(app._read_charger_display(11.21)["_off_notice"], {})
+            tap(11.4, 4)
+            app.handle_touch_tap(stock, 4)
+            app.handle_touch_tap(stock, 4)
+            tap(11.7, 4)
+            app._switch_page(stock, 0)
+            app._switch_page(stock, 1)
+            tap(12.0, 4)
+            tap(12.25, 1)
+            tap(12.5, 4)
+            self.assertEqual(enqueue.call_count, 0)
+            tap(12.75, 4)
+            enqueue.assert_called_once_with("a", state, toggle=True, expected_enabled=False, expected_session="s")
+            self.assertEqual(stock, [])
+            app._switch_page(stock, 0)
+            app.handle_touch_tap(stock, 4)
+            app.handle_knob_press(stock, 3, True)
+            self.assertEqual(stock, [("touch", 4), ("knob", 3, True)])
+
+    def test_changed_state_or_session_requires_new_pair(self):
+        app, state, stock = self._click_fixture()
+        with patch.object(n4, "control_session", return_value="old") as session, \
+             patch.object(n4, "enqueue_port_off", return_value=(None, "test")) as enqueue, \
+             patch.object(n4.time, "monotonic") as mono:
+            mono.return_value = 10
+            app.handle_knob_press(stock, 3, True)
+            state["ports"]["c3"]["enabled"] = False
+            mono.return_value = 10.2
+            app.handle_knob_press(stock, 3, True)
+            session.return_value = "new"
+            mono.return_value = 10.4
+            app.handle_knob_press(stock, 3, True)
+            self.assertEqual(enqueue.call_count, 0)
+            mono.return_value = 10.6
+            app.handle_knob_press(stock, 3, True)
+            enqueue.assert_called_once_with("c3", state, toggle=True, expected_enabled=False, expected_session="new")
+
+    def test_read_only_remains_read_only_legacy_off_requires_double_press(self):
+        readonly, _, stock = self._click_fixture(active=False)
+        off, state, _ = self._click_fixture(toggle=False)
+        with patch.object(n4, "control_session", return_value="s"), \
+             patch.object(n4, "enqueue_port_off", return_value=(None, "test")) as enqueue, \
+             patch.object(n4.time, "monotonic") as mono:
+            mono.return_value = 10
+            readonly.handle_knob_press(stock, 3, True)
+            off.handle_knob_press(stock, 3, True)
+            mono.return_value = 10.3
+            readonly.handle_knob_press(stock, 3, True)
+            self.assertEqual(enqueue.call_count, 0)
+            off.handle_knob_press(stock, 3, True)
+            enqueue.assert_called_once_with("c3", state, toggle=False, expected_enabled=True, expected_session="s")
 
     def test_mailbox_blocks_other_ports_shared_and_stale_sessions(self):
         with TemporaryDirectory() as tmp:
