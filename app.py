@@ -33,10 +33,11 @@ from src.actions import (
     KNOB_ACTION_MAP,
     build_utility_knob_spec,
     ensure_profiles,
+    is_player_page,
     launch_target,
     resolve_slot_icon,
 )
-from src.audio import SystemAudio
+from src.audio import AudioLevel, SystemAudio
 from src.config import load_config
 from src.discord_rpc import DiscordConfig, DiscordRPCClient, DiscordStatus
 from src.hotkey import send_hotkey, send_text
@@ -349,10 +350,10 @@ class N4App:
             except Exception:
                 pass
 
-    def get_snapshot(self) -> dict[str, Any]:
+    def get_snapshot(self, *, read_audio: bool = True) -> dict[str, Any]:
         """生成当前运行状态快照，供 GUI 安全轮询或回调刷新显示。"""
-        spk = self.audio.get_speaker()
-        mic = self.audio.get_mic()
+        spk = self.audio.get_speaker() if read_audio else AudioLevel(0, True)
+        mic = self.audio.get_mic() if read_audio else AudioLevel(0, True)
         page_data = self._current_page_data()
         knob_vals: dict[int, int] = {}
         for s in range(1, 5):
@@ -387,6 +388,7 @@ class N4App:
             "media": self.media.state,
             "obs_mic_note": self.obs_mic_note,
             "lyric_strips": self._player_lyrics(),
+            "lyrics_enabled": getattr(self, "show_lyrics", True),
             "discord": self.discord_status,
             "knobs": knob_vals,
             "speaker": spk,
@@ -433,7 +435,7 @@ class N4App:
         sd.set_key_image(key, render_key_tile(**spec), refresh=refresh)
 
     def _is_player_page(self) -> bool:
-        return self._current_page_data()["name"].strip().casefold() == "player"
+        return is_player_page(self._current_page_data())
 
     def _player_lyrics(self) -> LyricPixels | None:
         if not self._is_player_page() or not getattr(self, "show_lyrics", False):
@@ -445,12 +447,13 @@ class N4App:
         if feed is not None:
             feed.pause()
 
-    def _toggle_lyrics(self, sd: dev_mod.StreamDock) -> None:
+    def _toggle_lyrics(self, sd: dev_mod.StreamDock | None, *, redraw: bool = True) -> None:
         self.show_lyrics = not self.show_lyrics
         if not self.show_lyrics:
             self._pause_lyric_capture()
             self._lyric_strips = None
-            self.render_all_strips(sd)
+            if redraw:
+                self.render_all_strips(sd)
             self._log("[PLAYER] 已显示旋钮信息")
         else:
             self._log("[PLAYER] 等待网易云桌面歌词")
@@ -984,6 +987,8 @@ class N4App:
                         except Exception:
                             pass
                     self._emit_snapshot()
+            elif cmd == "toggle_lyrics" and self._is_player_page():
+                self._toggle_lyrics(sd, redraw=sd is not None)
             elif cmd in ("pause", "resume", "reconnect"):
                 actions.append(cmd)
         return actions

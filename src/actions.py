@@ -275,6 +275,10 @@ def build_default_profiles(cfg: dict[str, Any]) -> list[dict[str, Any]]:
                                       build_player_page()]}]
 
 
+def is_player_page(page: dict[str, Any]) -> bool:
+    return page.get("role") == "player" or str(page.get("name", "")).strip().casefold() == "player"
+
+
 def build_player_page() -> dict[str, Any]:
     purple, cyan, mint = (158, 120, 241), (56, 190, 203), (95, 210, 130)
     keys = {str(i): make_slot(action, label=label, accent=purple if i <= 4 else cyan)
@@ -286,7 +290,7 @@ def build_player_page() -> dict[str, Any]:
         "3": make_slot("knob_player_seek", label="播放进度", accent=cyan),
         "4": make_slot("page_switch", label="切页", accent=(102, 187, 106)),
     }
-    return {"name": "Player", "keys": keys, "knobs": knobs}
+    return {"name": "Player", "role": "player", "keys": keys, "knobs": knobs}
 
 
 def _coding_phrase_slot(caption: str, phrase: str, color: tuple[int, int, int]) -> dict[str, Any]:
@@ -329,6 +333,7 @@ def build_coding_pages(*, prioritize: bool = True) -> list[dict[str, Any]]:
         knobs = {str(i): make_slot(action, label=name, accent=color)
                  for i, (action, (name, color)) in enumerate(CODING_TOOLS.items(), 1)}
         pages.append({"name": CODING_MORE_NAME if secondary else CODING_PAGE_NAME,
+                      "role": "coding_more" if secondary else "coding",
                       "keys": keys, "knobs": knobs})
     return pages
 
@@ -354,11 +359,19 @@ def ensure_profiles(cfg: dict[str, Any]) -> dict[str, Any]:
                 keys = {}
             if not isinstance(knobs, dict):
                 knobs = {}
-            norm_pages.append({
-                "name": str(page.get("name") or f"第 {page_idx + 1} 页"),
+            page_name = str(page.get("name") or f"第 {page_idx + 1} 页")
+            normalized_page = {
+                "name": page_name,
                 "keys": {str(i): _normalize_slot(keys.get(str(i)), "key") for i in range(1, 11)},
                 "knobs": {str(i): _normalize_slot(knobs.get(str(i)), "knob") for i in range(1, 5)},
-            })
+            }
+            if is_player_page(page):
+                normalized_page["role"] = "player"
+            elif page.get("role") in ("coding", "coding_more"):
+                normalized_page["role"] = page["role"]
+            elif page_name in (CODING_PAGE_NAME, CODING_MORE_NAME):
+                normalized_page["role"] = "coding" if page_name == CODING_PAGE_NAME else "coding_more"
+            norm_pages.append(normalized_page)
         normalized.append({"name": str(prof.get("name") or f"方案 {idx + 1}"), "pages": norm_pages})
     cfg["profiles"] = normalized
     try:

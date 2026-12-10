@@ -23,6 +23,7 @@ from app import N4App, build_key_tile_spec
 from src.actions import (
     ACCENT_PRESETS,
     CODING_TOOLS,
+    build_coding_pages,
     coding_phrase_presets,
     slot_from_action_def,
     KEY_ACTIONS,
@@ -32,6 +33,7 @@ from src.actions import (
     KNOB_ACTION_MAP,
     empty_slot,
     ensure_profiles,
+    is_player_page,
     build_utility_knob_spec,
 )
 from src.config import load_config, write_personal_config
@@ -87,8 +89,9 @@ def _enable_dark_titlebar(root: tk.Tk) -> None:
     if os.name != "nt":
         return
     try:
-        root.update_idletasks()
         hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+        if not hwnd:
+            return
         val = ctypes.c_int(1)
         ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(val), ctypes.sizeof(val))
     except Exception:
@@ -439,11 +442,12 @@ class N4ControlGUI:
         self.log_lines: deque[str] = deque(maxlen=150)
 
         self.root = tk.Tk()
+        self.root.withdraw()
         self.root.title(WINDOW_TITLE)
         self.root.geometry("1160x810")
         self.root.minsize(850, 580)
         self.root.configure(bg=BG)
-        _enable_dark_titlebar(self.root)
+        self.root.bind("<Map>", self._on_window_map, add="+")
 
         try:
             self.root.iconbitmap(str(build_app_icon()))
@@ -460,6 +464,10 @@ class N4ControlGUI:
         self._palette_mode: str = "key"  # 'key' | 'knob'
         self._preview_scale: tuple[int, int] = (78, 48)
         self._photo_refs: dict[str, ImageTk.PhotoImage] = {}
+        self._preview_slots: dict[str, tuple] = {}
+        self._resize_pending = None
+        self._built_views = {"editor"}
+        self._palette_loaded = False
         self._glyph_refs: dict[tuple[str, int, str], ImageTk.PhotoImage] = {}
 
         self.n4_app = N4App(
@@ -468,16 +476,15 @@ class N4ControlGUI:
             on_log=lambda line: self.ui_queue.put(("log", line)),
         )
         if start_player or start_coding:
-            start_name = "写代码" if start_coding else "player"
-            pages = self.cfg["profiles"][self.cfg["active_profile"]]["pages"]
-            self.n4_app.page = next((i for i, page in enumerate(pages)
-                                     if page["name"].strip().casefold() == start_name), 0)
-        self._last_snap: dict[str, Any] = self.n4_app.get_snapshot()
+            pages = self._display_pages()
+            self.n4_app.page = next(
+                (i for i, page in enumerate(pages)
+                 if (page.get("role") == "coding" or page["name"].strip() == "写代码"
+                     if start_coding else is_player_page(page))), 0)
+        self._last_snap: dict[str, Any] = self.n4_app.get_snapshot(read_audio=False)
 
         self._build_ui()
-        self._load_global_settings_form()
         self._refresh_profile_list()
-        self._refresh_palette_list()
         self._load_inspector_for_selection()
 
         self.root.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
@@ -500,11 +507,32 @@ class N4ControlGUI:
         )
         self.worker.start()
 
-        if start_minimized:
-            self.root.withdraw()
-
-        self._render_snapshot(self._last_snap)
+        self._render_snapshot(self._last_snap, draw_preview=False)
+        if not start_minimized:
+            self.root.after_idle(self._reveal_window)
         self.root.after(100, self._poll_ui_queue)
+
+    def _on_window_map(self, event) -> None:
+        if event.widget is self.root:
+            _enable_dark_titlebar(self.root)
+            if self._current_view == "editor" and not self._preview_slots:
+                self._render_preview_images(self._last_snap)
+            if not self._palette_loaded:
+                self.root.after(120, self._prime_palette)
+
+    def _prime_palette(self) -> None:
+        if not self._palette_loaded and self.root.winfo_viewable():
+            self._refresh_palette_list()
+
+    def _reveal_window(self) -> None:
+        # Prepare the first content frame while hidden instead of displaying a
+        # blank Tk window during widget setup or waiting on hardware.
+        if self._current_view == "editor":
+            self._render_preview_images(self._last_snap)
+        if not self.root.winfo_viewable():
+            self.root.update_idletasks()
+        _enable_dark_titlebar(self.root)
+        self.root.deiconify()
 
     # ------------------------------------------------------------ 基础样式
 
@@ -618,8 +646,6 @@ class N4ControlGUI:
         self.pages = {"editor": self.tab_editor, "settings": self.tab_settings, "logs": self.tab_logs}
 
         self._build_editor_tab()
-        self._build_settings_tab()
-        self._build_logs_tab()
 
         self.main_pane.bind("<Configure>", self._on_main_resize)
         self.show_view("editor")
@@ -631,11 +657,23 @@ class N4ControlGUI:
         self.nav_items[key] = item
 
     def show_view(self, key: str) -> None:
+        if key not in self._built_views:
+            if key == "settings":
+                self._build_settings_tab()
+                self._load_global_settings_form()
+            else:
+                self._build_logs_tab()
+            self._built_views.add(key)
         self._current_view = key
         for k, frame in self.pages.items():
             frame.pack_forget()
             self.nav_items[k].set_kind("nav_on" if k == key else "nav_off")
         self.pages[key].pack(fill="both", expand=True)
+        if key == "logs":
+            self._refresh_logs()
+        if key == "editor" and self.root.winfo_viewable():
+            self._render_snapshot(self._last_snap)
+            self._prime_palette()
 
     # ------------------------------------------------------------ 左侧 Profile 切换与增删
 
@@ -732,8 +770,14 @@ class N4ControlGUI:
         bar_in.columnconfigure(0, weight=1)
         self.lbl_top_profile = tk.Label(bar_in, text="默认方案", bg=BG, fg=DIM_FG, font=F_SMALL, anchor="w")
         self.lbl_top_profile.grid(row=0, column=0, sticky="ew")
-        self.lbl_top_title = tk.Label(bar_in, text="面板编辑", bg=BG, fg=FG, font=F_TITLE, anchor="w")
-        self.lbl_top_title.grid(row=1, column=0, sticky="ew")
+        title_line = tk.Frame(bar_in, bg=BG)
+        title_line.grid(row=1, column=0, sticky="w")
+        self.lbl_top_title = tk.Label(title_line, text="面板编辑", bg=BG, fg=FG, font=F_TITLE, anchor="w")
+        self.lbl_top_title.pack(side="left")
+        self.lbl_top_title.bind("<Button-1>", lambda _e: self._rename_current_page())
+        self.btn_rename = MaterialButton(title_line, text="改名", kind="subtle",
+                                         command=self._rename_current_page, padx=8, pady=4)
+        self.btn_rename.pack(side="left", padx=8)
 
         status = MaterialSurface(bar_in, SURFACE, 15, padx=11, pady=6)
         status.grid(row=1, column=1, sticky="e", padx=(8, 0))
@@ -757,11 +801,14 @@ class N4ControlGUI:
         self.inspector_pane = inspector.body
         self._build_inspector_pane()
 
-        page_toolbar = tk.Frame(center, bg=BG)
+        page_toolbar = self.page_toolbar = tk.Frame(center, bg=BG)
         page_toolbar.pack(fill="x", padx=22, pady=(1, 9))
         tk.Label(page_toolbar, text="页面", bg=BG, fg=DIM_FG, font=F_SMALL).pack(side="left", padx=(0, 8))
         self.page_bar = tk.Frame(page_toolbar, bg=BG)
         self.page_bar.pack(side="left", fill="x", expand=True)
+        self.btn_lyrics = MaterialButton(page_toolbar, text="歌词", kind="subtle",
+                                          command=lambda: self.n4_app.enqueue_command("toggle_lyrics"),
+                                          padx=8, pady=4)
         self._rebuild_page_tabs()
 
         canvas_scroll = ScrollablePage(center, bg=BG)
@@ -849,10 +896,22 @@ class N4ControlGUI:
             self._banner_preview.grid(row=0, column=0, columnspan=4)
         self._banner_preview_key = key
 
+    def _display_pages(self) -> list[dict[str, Any]]:
+        pages = self.cfg["profiles"][self._current_profile_idx()]["pages"]
+        project = getattr(self.n4_app, "display_pages", None)
+        return project(pages) if project else pages
+
+    def _display_index(self, page: int | None = None) -> int:
+        index = self._last_snap.get("page", 0) if page is None else page
+        return max(0, min(index, len(self._display_pages()) - 1))
+
+    def _rename_current_page(self) -> None:
+        self._rename_page(self._display_index())
+
     def _rebuild_page_tabs(self) -> None:
         for w in self.page_bar.winfo_children():
             w.destroy()
-        pages = self.cfg["profiles"][self._current_profile_idx()]["pages"]
+        pages = self._display_pages()
         cur = self._last_snap.get("page", 0)
         for i, _ in enumerate(pages):
             btn = MaterialButton(
@@ -864,37 +923,44 @@ class N4ControlGUI:
             btn.pack(side="left", padx=3)
             btn.bind("<Double-Button-1>", lambda _e, idx=i: self._rename_page(idx))
         MaterialButton(self.page_bar, text="＋", command=self._add_page, kind="default", padx=9, pady=4, font=F_SMALL).pack(side="left", padx=(6, 2))
-        if len(pages) > 1:
+        if sum(not p.get("_cuktech") for p in pages) > 1 and not pages[self._display_index()].get("_cuktech"):
             MaterialButton(self.page_bar, text="－", command=self._delete_current_page, kind="subtle", padx=9, pady=4, font=F_SMALL).pack(side="left")
 
     def _add_page(self) -> None:
         prof = self.cfg["profiles"][self._current_profile_idx()]
         idx = len(prof["pages"]) + 1
-        prof["pages"].append({
+        new_page = {
             "name": f"第 {idx} 页",
             "keys": {str(k): empty_slot("key") for k in range(1, 11)},
             "knobs": {str(k): empty_slot("knob") for k in range(1, 5)},
-        })
-        new_idx = len(prof["pages"]) - 1
+        }
+        prof["pages"].append(new_page)
+        new_idx = next(i for i, page in enumerate(self._display_pages()) if page is new_page)
         self._persist_profiles(page_override=new_idx)
         self._rebuild_page_tabs()
         self._load_inspector_for_selection()
 
     def _rename_page(self, idx: int) -> None:
-        prof = self.cfg["profiles"][self._current_profile_idx()]
-        old = prof["pages"][idx]["name"]
+        page = self._display_pages()[self._display_index(idx)]
+        if page.get("_cuktech"):
+            return
+        old = page["name"]
         name = simpledialog.askstring("重命名页面", "页面名称：", initialvalue=old, parent=self.root)
-        if name and name.strip():
-            prof["pages"][idx]["name"] = name.strip()
+        if name and name.strip() and name.strip() != old:
+            page["name"] = name.strip()
             self._persist_profiles()
             self._rebuild_page_tabs()
+            self._render_snapshot(self._last_snap)
 
     def _delete_current_page(self) -> None:
         prof = self.cfg["profiles"][self._current_profile_idx()]
         if len(prof["pages"]) <= 1:
             return
-        cur = min(self._last_snap.get("page", 0), len(prof["pages"]) - 1)
-        prof["pages"].pop(cur)
+        cur = self._display_index()
+        page = self._display_pages()[cur]
+        if page.get("_cuktech"):
+            return
+        prof["pages"].pop(next(i for i, p in enumerate(prof["pages"]) if p is page))
         new_cur = max(0, cur - 1)
         self._persist_profiles(page_override=new_cur)
         self._rebuild_page_tabs()
@@ -949,6 +1015,8 @@ class N4ControlGUI:
         ghost.attributes("-alpha", 0.85)
         if self._drag_data and self._drag_data["source"] == "palette":
             txt = f"绑定：{self._drag_data['action_def']['name']}"
+        elif self._drag_data and self._drag_data["source"] == "preset":
+            txt = f"新增页：{self._drag_data['page']['name']}"
         elif self._drag_data:
             k_name = "按键" if self._drag_data["kind"] == "key" else "旋钮"
             txt = f"移动 {k_name} {self._drag_data['slot']}"
@@ -979,6 +1047,12 @@ class N4ControlGUI:
             self._drag_ghost = None
         if not data or not data.get("active"):
             return
+        if data["source"] == "preset":
+            if self._over_page_toolbar(event.x_root, event.y_root):
+                self._insert_page_preset(data["page"])
+            return
+        if not self._can_edit_page():
+            return
 
         target = self._find_drop_target(event.x_root, event.y_root)
         if target is None:
@@ -1006,6 +1080,8 @@ class N4ControlGUI:
 
     def _on_slot_right_click(self, event, kind: str, slot_num: int) -> None:
         self.select_slot(kind, slot_num)
+        if not self._can_edit_page():
+            return
         menu = tk.Menu(self.root, tearoff=0, bg=SURFACE, fg=FG, activebackground=ACCENT, activeforeground=ACCENT_FG)
         menu.add_command(label="复制配置", command=self._copy_selected_slot)
         if self._clipboard_slot and self._clipboard_slot[0] == kind:
@@ -1023,7 +1099,7 @@ class N4ControlGUI:
         self._clipboard_slot = (kind, copy.deepcopy(slot))
 
     def _paste_to_selected_slot(self) -> None:
-        if not self._clipboard_slot:
+        if not self._clipboard_slot or not self._can_edit_page():
             return
         c_kind, c_data = self._clipboard_slot
         kind, num = self.selected_slot
@@ -1035,6 +1111,8 @@ class N4ControlGUI:
         self._load_inspector_for_selection()
 
     def _clear_selected_slot(self) -> None:
+        if not self._can_edit_page():
+            return
         kind, num = self.selected_slot
         bucket = "keys" if kind == "key" else "knobs"
         self._editing_page_data()[bucket][str(num)] = empty_slot(kind)
@@ -1062,8 +1140,9 @@ class N4ControlGUI:
         head = tk.Frame(parent, bg=RAIL)
         head.pack(fill="x", padx=16, pady=(21, 12))
         tk.Label(head, text="动作库", bg=RAIL, fg=FG, font=(FONT, 15, "bold"), anchor="w").pack(fill="x")
-        tk.Label(head, text="拖入槽位，或双击绑定", bg=RAIL, fg=MUTED_FG,
-                 font=F_SMALL, anchor="w").pack(fill="x", pady=(3, 0))
+        self.palette_hint = tk.Label(head, text="拖入槽位，或双击绑定", bg=RAIL,
+                                     fg=MUTED_FG, font=F_SMALL, anchor="w")
+        self.palette_hint.pack(fill="x", pady=(3, 0))
 
         self.var_search = tk.StringVar()
         self.var_search.trace_add("write", lambda *_: self._refresh_palette_list())
@@ -1076,7 +1155,8 @@ class N4ControlGUI:
                         insertbackground=FG, selectbackground=ACCENT, selectforeground=ACCENT_FG,
                         font=F_BASE, width=13)
         sbox.pack(side="left", fill="x", expand=True, pady=6)
-        placeholder = tk.Label(search, text="搜索动作", bg=INPUT_BG, fg=DIM_FG, font=F_BASE, bd=0)
+        placeholder = self.palette_search_hint = tk.Label(
+            search, text="搜索动作", bg=INPUT_BG, fg=DIM_FG, font=F_BASE, bd=0)
         placeholder.place(x=23, rely=0.5, anchor="w")
         placeholder.bind("<Button-1>", lambda _e: sbox.focus_set())
 
@@ -1092,13 +1172,16 @@ class N4ControlGUI:
 
         seg = tk.Frame(parent, bg=RAIL)
         seg.pack(fill="x", padx=14, pady=(0, 8))
-        seg.columnconfigure((0, 1), weight=1)
-        self.btn_pal_key = MaterialButton(seg, text="按键动作", command=lambda: self._set_palette_mode("key"),
+        seg.columnconfigure((0, 1, 2), weight=1)
+        self.btn_pal_key = MaterialButton(seg, text="按键", command=lambda: self._set_palette_mode("key"),
                                           kind="seg_on", segment="start", pady=7, font=F_SMALL)
         self.btn_pal_key.grid(row=0, column=0, sticky="ew")
-        self.btn_pal_knob = MaterialButton(seg, text="旋钮动作", command=lambda: self._set_palette_mode("knob"),
-                                           kind="seg_off", segment="end", pady=7, font=F_SMALL)
+        self.btn_pal_knob = MaterialButton(seg, text="旋钮", command=lambda: self._set_palette_mode("knob"),
+                                           kind="seg_off", pady=7, font=F_SMALL)
         self.btn_pal_knob.grid(row=0, column=1, sticky="ew")
+        self.btn_pal_page = MaterialButton(seg, text="整页预设", command=lambda: self._set_palette_mode("page"),
+                                           kind="seg_off", segment="end", pady=7, font=F_SMALL)
+        self.btn_pal_page.grid(row=0, column=2, sticky="ew")
 
         scroll = ScrollablePage(parent, bg=RAIL)
         scroll.pack(fill="both", expand=True, padx=(8, 4), pady=(0, 10))
@@ -1108,12 +1191,19 @@ class N4ControlGUI:
         self._palette_mode = mode
         self.btn_pal_key.set_kind("seg_on" if mode == "key" else "seg_off")
         self.btn_pal_knob.set_kind("seg_on" if mode == "knob" else "seg_off")
+        self.btn_pal_page.set_kind("seg_on" if mode == "page" else "seg_off")
+        self.palette_hint.configure(text="拖到页面栏，或双击新增" if mode == "page" else "拖入槽位，或双击绑定")
+        self.palette_search_hint.configure(text="搜索整页预设" if mode == "page" else "搜索动作")
         self._refresh_palette_list()
 
     def _refresh_palette_list(self) -> None:
+        self._palette_loaded = True
         for w in self.palette_list.winfo_children():
             w.destroy()
         kw = self.var_search.get().strip().lower()
+        if self._palette_mode == "page":
+            self._show_page_presets(kw)
+            return
         items = [*coding_phrase_presets(), *KEY_ACTIONS] if self._palette_mode == "key" else KNOB_ACTIONS
 
         grouped: dict[str, list[dict[str, Any]]] = {}
@@ -1151,6 +1241,64 @@ class N4ControlGUI:
             tk.Label(self.palette_list, text="没有匹配的动作", bg=RAIL, fg=MUTED_FG,
                      font=F_SMALL).pack(pady=14)
 
+    def _page_presets(self):
+        # Prefer this profile's original coding pages, including local custom
+        # phrases/icons. The bundled defaults cover profiles without them.
+        stored = self.cfg["profiles"][self._current_profile_idx()]["pages"]
+        for stock, caption in zip(build_coding_pages(), ("编程 · 常用短语", "编程 · 更多短语")):
+            source = next((p for p in stored if p.get("role") == stock["role"]
+                           and p["name"] == stock["name"]), None)
+            if source is None:
+                source = next((p for p in stored if p.get("role") == stock["role"]), stock)
+            yield caption, source
+
+    def _show_page_presets(self, keyword: str) -> None:
+        hint = "10 个按键＋4 个旋钮，保留短语和图标"
+        for caption, source in self._page_presets():
+            if keyword and keyword not in f"{caption} {source['name']} {hint}".lower():
+                continue
+            card = tk.Frame(self.palette_list, bg=DECK, cursor="hand2")
+            card.pack(fill="x", padx=7, pady=4)
+            title = tk.Label(card, text=caption, bg=DECK, fg=FG, font=F_BOLD, cursor="hand2")
+            title.pack(anchor="w", padx=10, pady=(8, 1))
+            detail = tk.Label(card, text=hint, bg=DECK, fg=MUTED_FG, font=F_SMALL, cursor="hand2")
+            detail.pack(anchor="w", padx=10, pady=(0, 8))
+            for widget in (card, title, detail):
+                widget.bind("<Enter>", lambda _e, row=(card, title, detail): self._style_action_row(row, SURFACE_ALT))
+                widget.bind("<Leave>", lambda _e, row=(card, title, detail): self._style_action_row(row, DECK))
+                widget.bind("<ButtonPress-1>", lambda e, p=source: self._on_preset_press(e, p))
+                widget.bind("<B1-Motion>", self._on_drag_motion)
+                widget.bind("<ButtonRelease-1>", self._on_drag_release)
+                widget.bind("<Double-Button-1>", lambda _e, p=source: self._insert_page_preset(p))
+        if not self.palette_list.winfo_children():
+            tk.Label(self.palette_list, text="没有匹配的预设", bg=RAIL, fg=MUTED_FG,
+                     font=F_SMALL).pack(pady=14)
+
+    def _on_preset_press(self, event, page) -> None:
+        self._drag_data = {"source": "preset", "page": page, "active": False,
+                           "start_x": event.x_root, "start_y": event.y_root}
+
+    def _insert_page_preset(self, source) -> None:
+        self._drag_data = None
+        prof = self.cfg["profiles"][self._current_profile_idx()]
+        page = copy.deepcopy(source)
+        names = {p["name"] for p in prof["pages"]}
+        base, i = page["name"], 2
+        while page["name"] in names:
+            page["name"] = f"{base} {i}"
+            i += 1
+        prof["pages"].append(page)
+        new_idx = next(i for i, p in enumerate(self._display_pages()) if p is page)
+        self._persist_profiles(page_override=new_idx)
+        self._rebuild_page_tabs()
+        self._refresh_palette_list()
+
+    def _over_page_toolbar(self, x, y) -> bool:
+        bar = self.page_toolbar
+        left, top = bar.winfo_rootx(), bar.winfo_rooty()
+        return (bar.winfo_viewable() and left <= x < left + bar.winfo_width()
+                and top <= y < top + bar.winfo_height())
+
     @staticmethod
     def _style_action_row(widgets, background: str) -> None:
         for widget in widgets:
@@ -1164,6 +1312,8 @@ class N4ControlGUI:
         self._assign_action_to_slot(sk, sn, action_def)
 
     def _assign_action_to_slot(self, kind: str, slot_num: int, action_def: dict[str, Any]) -> None:
+        if not self._can_edit_page():
+            return
         bucket = "keys" if kind == "key" else "knobs"
         self._editing_page_data()[bucket][str(slot_num)] = slot_from_action_def(kind, action_def)
         self.select_slot(kind, slot_num)
@@ -1240,19 +1390,21 @@ class N4ControlGUI:
         self._param_vars: dict[str, tk.StringVar] = {}
 
     def _editing_page_data(self) -> dict[str, Any]:
-        prof = self.cfg["profiles"][self._current_profile_idx()]
-        p_idx = min(self._last_snap.get("page", 0), len(prof["pages"]) - 1)
-        return prof["pages"][max(0, p_idx)]
+        return self._display_pages()[self._display_index()]
+
+    def _can_edit_page(self) -> bool:
+        return not self._editing_page_data().get("_cuktech")
 
     def _get_slot_dict(self, kind: str, num: int) -> dict[str, Any]:
         bucket = "keys" if kind == "key" else "knobs"
-        return self._editing_page_data()[bucket][str(num)]
+        return self._editing_page_data()[bucket].get(str(num), empty_slot(kind))
 
     def _load_inspector_for_selection(self) -> None:
         kind, num = self.selected_slot
         slot = self._get_slot_dict(kind, num)
         kind_cn = "按键" if kind == "key" else "旋钮"
-        self.insp_title.configure(text=f"{kind_cn} {num:02d} 属性")
+        editable = self._can_edit_page()
+        self.insp_title.configure(text=f"{kind_cn} {num:02d} 属性" if editable else "充电页 · 固定布局")
 
         actions = KEY_ACTIONS if kind == "key" else KNOB_ACTIONS
         action_map = KEY_ACTION_MAP if kind == "key" else KNOB_ACTION_MAP
@@ -1324,6 +1476,8 @@ class N4ControlGUI:
             target_var.set(picked)
 
     def _apply_inspector_changes(self) -> None:
+        if not self._can_edit_page():
+            return
         kind, num = self.selected_slot
         actions = KEY_ACTIONS if kind == "key" else KNOB_ACTIONS
         idx = self.cmb_action.current()
@@ -1527,7 +1681,7 @@ class N4ControlGUI:
     # ------------------------------------------------------------ 托盘与控制命令
 
     def show_window(self) -> None:
-        self.root.deiconify()
+        self._reveal_window()
         self.root.lift()
         self.root.focus_force()
 
@@ -1567,6 +1721,13 @@ class N4ControlGUI:
         new_scale = (key_px, strip_h)
         if new_scale != self._preview_scale:
             self._preview_scale = new_scale
+            if self._resize_pending is not None:
+                self.root.after_cancel(self._resize_pending)
+            self._resize_pending = self.root.after(45, self._repaint_preview)
+
+    def _repaint_preview(self) -> None:
+        self._resize_pending = None
+        if self.root.winfo_viewable() and self._current_view == "editor":
             self._render_preview_images(self._last_snap)
 
     def _poll_ui_queue(self) -> None:
@@ -1603,6 +1764,10 @@ class N4ControlGUI:
 
     def _append_log(self, line: str) -> None:
         self.log_lines.append(line)
+        if self._current_view == "logs":
+            self._refresh_logs()
+
+    def _refresh_logs(self) -> None:
         self.txt_log.configure(state="normal")
         self.txt_log.delete("1.0", "end")
         self.txt_log.insert("end", "\n".join(self.log_lines) + "\n")
@@ -1617,7 +1782,7 @@ class N4ControlGUI:
             im.putalpha(mask)
         return ImageTk.PhotoImage(im, master=self.root)
 
-    def _render_snapshot(self, snap: dict[str, Any]) -> None:
+    def _render_snapshot(self, snap: dict[str, Any], *, draw_preview: bool = True) -> None:
         dstate = snap["device_state"]
         derr = snap["device_error"]
 
@@ -1643,9 +1808,25 @@ class N4ControlGUI:
                 self.alert_frame.pack_forget()
 
         prof = self.cfg["profiles"][self._current_profile_idx()]
-        cur_p = min(snap["page"], len(prof["pages"]) - 1)
+        page = self._display_pages()[self._display_index(snap["page"])]
         self.lbl_top_profile.configure(text=prof["name"])
-        self.lbl_top_title.configure(text=prof["pages"][cur_p]["name"])
+        self.lbl_top_title.configure(text=page["name"], cursor="" if page.get("_cuktech") else "hand2")
+        if page.get("_cuktech"):
+            self.btn_rename.pack_forget()
+        elif not self.btn_rename.winfo_manager():
+            self.btn_rename.pack(side="left", padx=8)
+        if is_player_page(page):
+            if not snap.get("lyrics_enabled", True):
+                lyric_text = "歌词已关 · 点开启"
+            elif snap.get("lyric_strips") is None:
+                lyric_text = "等网易云桌面歌词"
+            else:
+                lyric_text = "歌词显示中"
+            self.btn_lyrics.set_text(lyric_text)
+            if not self.btn_lyrics.winfo_manager():
+                self.btn_lyrics.pack(side="right")
+        else:
+            self.btn_lyrics.pack_forget()
 
         obs = snap["obs"]
         if obs.connected:
@@ -1667,20 +1848,35 @@ class N4ControlGUI:
             self.pill_dc_dot.set(MUTED_FG)
             self.pill_dc_txt.configure(text="DC 未连", fg=MUTED_FG)
 
-        self._highlight_selected_slot()
-        self._render_preview_images(snap)
+        if draw_preview and self.root.winfo_viewable() and self._current_view == "editor":
+            self._highlight_selected_slot()
+            self._render_preview_images(snap)
+
+    def _set_preview_image(self, key, widget, raw, size, *, rounded=True):
+        state = (raw, size, rounded)
+        if self._preview_slots.get(key) == state:
+            return
+        photo = self._jpeg_bytes_to_photo(raw, size, rounded=rounded)
+        self._photo_refs[key] = photo
+        widget.configure(image=photo)
+        self._preview_slots[key] = state
 
     def _render_preview_images(self, snap: dict[str, Any]) -> None:
-        prof = self.cfg["profiles"][self._current_profile_idx()]
-        p_idx = min(snap["page"], len(prof["pages"]) - 1)
-        page_data = prof["pages"][max(0, p_idx)]
+        pages = self._display_pages()
+        p_idx = self._display_index(snap["page"])
+        page_data = pages[p_idx]
+        frames = snap.get("virtual_page_frames") if page_data.get("_cuktech") else None
+        custom_keys = frames[0] if frames else {}
         icons_dir = str((self.cfg.get("icons") or {}).get("dir") or "")
 
         key_px, strip_h = self._preview_scale
         strip_w = round(strip_h * 176 / 112)
 
         for k in range(1, 11):
-            slot_cfg = page_data["keys"][str(k)]
+            if k in custom_keys:
+                self._set_preview_image(f"k{k}", self.key_labels[k], custom_keys[k], (key_px, key_px))
+                continue
+            slot_cfg = page_data["keys"].get(str(k)) or empty_slot("key")
             spec = build_key_tile_spec(
                 slot_cfg,
                 obs=snap["obs"],
@@ -1696,26 +1892,25 @@ class N4ControlGUI:
                 obs_mic_note=snap.get("obs_mic_note", ""),
             )
             raw = render_key_tile(**spec)
-            photo = self._jpeg_bytes_to_photo(raw, (key_px, key_px))
-            self._photo_refs[f"k{k}"] = photo
-            self.key_labels[k].configure(image=photo)
+            self._set_preview_image(f"k{k}", self.key_labels[k], raw, (key_px, key_px))
 
         knobs = snap["knobs"]
         spk = snap["speaker"]
         mic = snap["mic"]
         accents = [(66, 165, 245), (102, 187, 106), (255, 167, 38), (186, 104, 200)]
-        lyrics = snap.get("lyric_strips") if p_idx == snap["page"] and page_data["name"].strip().casefold() == "player" else None
+        lyrics = snap.get("lyric_strips") if p_idx == snap["page"] and is_player_page(page_data) else None
+        if frames:
+            lyrics = frames[1]
         if isinstance(lyrics, bytes):
             self._show_lyric_banner(lyrics, strip_w)
             return
         self._show_lyric_banner(None, strip_w)
         for s in range(1, 5):
             if lyrics is not None:
-                photo = self._jpeg_bytes_to_photo(lyrics[s - 1], (strip_w, strip_h), rounded=False)
-                self._photo_refs[f"s{s}"] = photo
-                self.strip_labels[s].configure(image=photo)
+                self._set_preview_image(f"s{s}", self.strip_labels[s], lyrics[s - 1],
+                                        (strip_w, strip_h), rounded=False)
                 continue
-            kcfg = page_data["knobs"][str(s)]
+            kcfg = page_data["knobs"].get(str(s)) or empty_slot("knob")
             act = kcfg.get("action") or "none"
             lbl = (kcfg.get("label") or "").strip()
             acc_raw = kcfg.get("accent") or accents[s - 1]
@@ -1737,7 +1932,7 @@ class N4ControlGUI:
             elif act == "brightness":
                 raw_s = render_strip_meter(lbl or "屏幕亮度", snap["brightness"], accent=acc, glyph_name=act)
             elif act == "page_switch":
-                total = max(1, len(prof["pages"]))
+                total = max(1, len(pages))
                 raw_s = render_strip_meter(lbl or "切页", 0, accent=acc, value_text=page_data["name"],
                                            glyph_name=act, page_dots=(p_idx, total))
             elif act == "knob_hotkey":
@@ -1749,9 +1944,8 @@ class N4ControlGUI:
             else:
                 raw_s = render_strip_meter(lbl or f"旋钮 {s}", 0, accent=(70, 78, 94), value_text="未绑定")
 
-            photo = self._jpeg_bytes_to_photo(raw_s, (strip_w, strip_h), rounded=act not in CODING_TOOLS)
-            self._photo_refs[f"s{s}"] = photo
-            self.strip_labels[s].configure(image=photo)
+            self._set_preview_image(f"s{s}", self.strip_labels[s], raw_s, (strip_w, strip_h),
+                                    rounded=act not in CODING_TOOLS)
 
     def run(self) -> int:
         self.root.mainloop()

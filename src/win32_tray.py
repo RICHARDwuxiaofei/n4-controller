@@ -146,7 +146,6 @@ class SingleInstanceLock:
         hwnd = user32.FindWindowW(None, self.window_title)
         if hwnd:
             user32.ShowWindow(hwnd, SW_RESTORE)
-            user32.ShowWindow(hwnd, SW_SHOW)
             user32.SetForegroundWindow(hwnd)
             return True
         return False
@@ -196,7 +195,6 @@ class Win32TrayIcon:
         self._ready.clear()
         self._thread = threading.Thread(target=self._run, name="n4-win32-tray", daemon=True)
         self._thread.start()
-        self._ready.wait(timeout=2.0)
 
     def stop(self) -> None:
         if os.name != "nt":

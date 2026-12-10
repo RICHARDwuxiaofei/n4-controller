@@ -264,9 +264,17 @@ def mixin(app, renderer, snapshot_reader=None, start_on_charger=False, allow_por
 
         def _current_profile(self):
             original = super()._current_profile()
-            existing = original["pages"]
+            return {**original, "pages": self.display_pages(original["pages"])}
+
+        def display_pages(self, existing):
             index = self._charger_page_index(len(existing))
-            return {**original, "pages": [*existing[:index], PAGE, *existing[index:]]}
+            return [*existing[:index], PAGE, *existing[index:]]
+
+        def get_snapshot(self, **kwargs):
+            snap = super().get_snapshot(**kwargs)
+            if self._on_charger_page():
+                snap["virtual_page_frames"] = self._charger_frames()
+            return snap
 
         def _on_charger_page(self):
             return bool(self._current_page_data().get("_cuktech"))
@@ -407,6 +415,7 @@ def mixin(app, renderer, snapshot_reader=None, start_on_charger=False, allow_por
             banner_changed = self._put_charger_banner(sd, banner, False)
             if key_changed or banner_changed:
                 sd.refresh()
+                self._emit_snapshot()
     return ChargerN4
 
 

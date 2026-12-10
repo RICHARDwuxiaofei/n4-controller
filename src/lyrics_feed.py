@@ -45,8 +45,14 @@ def make_canvas(frame: Image.Image, *, full_width=False) -> Image.Image | None:
     if box is None or box[2] - box[0] < 12 or box[3] - box[1] < 8:
         return None
     # Reject fills/borders instead of mirroring a malformed window capture.
-    if box[0] == 0 or box[1] == 0 or box[2] == rgb.width or box[3] == rgb.height:
+    if box[0] == 0 or box[1] == 0 or box[2] == rgb.width:
         return None
+    if box[3] == rgb.height:
+        # Some two-line layouts place the translation flush against the lower edge.
+        # Sparse glyph strokes are valid; a solid edge/frame is not.
+        edge = _ink_mask(rgb.crop((0, rgb.height - 1, rgb.width, rgb.height)), bg)
+        if edge.histogram()[-1] >= rgb.width // 2:
+            return None
     left, top, right, bottom = box
     source = rgb.crop((max(0, left - 2), max(0, top - 2),
                        min(rgb.width, right + 2), min(rgb.height, bottom + 2)))
