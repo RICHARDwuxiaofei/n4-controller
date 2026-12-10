@@ -75,7 +75,7 @@ class Capped(live.Client):
         frame=encode_set_properties(tid,[Write(2,16,Ty.UINT8,after)],version=2)
         # Only this single-target frame enters the underlying encrypted request path.
         # Exactly one logical transaction. Protocol-requested missing-fragment ACK is not a logical retry.
-        rsp=await CuktechUltraClient._send_spec_request(self,frame,tid)
+        rsp=await asyncio.wait_for(CuktechUltraClient._send_spec_request(self,frame,tid),timeout=3.0)
         if rsp.tid!=tid or rsp.opcode!=Op.SET_PROPERTIES_RSP or rsp.version!=2 or len(rsp.properties)!=1: raise RuntimeError()
         p=rsp.properties[0]
         if (p.siid,p.piid,p.code)!=(2,16,0): raise RuntimeError()
@@ -94,18 +94,31 @@ async def perform(client,port,deadline,still_valid,*,enable=False):
         if result!="ok": return result
         if not still_valid() or time.monotonic()>=deadline: return "unavailable"
     except Exception: return "unavailable"
+    bit=BITS[port]
+    expected=(b[16]|bit) if enable else (b[16]&~bit)
+    success="on" if enable else "off"
+
+    async def verified():
+        reading=await asyncio.wait_for(client.mask_fields(),timeout=2.5)
+        return client.is_connected and reading.get(16)==expected
+
     try:
         if enable:
-            expected=await client.commit_once(port,b,deadline,enable=True)
+            acknowledged=await client.commit_once(port,b,deadline,enable=True)
         else:
-            expected=await client.commit_once(port,b,deadline)
-        post=await client.mask_fields()
-        if post.get(16)!=expected: raise RuntimeError()
-        return "on" if enable else "off"
+            acknowledged=await client.commit_once(port,b,deadline)
+        if acknowledged==expected and await verified(): return success
     except Exception:
-        # Ambiguous ACK/readback: no retry, no compensating write; require new session.
-        client.uncertain=True
-        return "failed"
+        pass
+
+    # A lost ACK can still mean the switch moved. Only two matching fresh GETs
+    # of the entire intended mask may clear that ambiguity. Never resend SET.
+    try:
+        if await verified() and await verified(): return success
+    except Exception:
+        pass
+    client.uncertain=True
+    return "failed"
 
 def plain(p,directory):
     st=p.lstat()
@@ -210,14 +223,23 @@ async def watch(state,box):
         device.allow_enable=box.allow_enable
         state.put("connecting")
         fatal=False
+        recovering=False
         try:
             await asyncio.wait_for(device.connect(),55)
             while device.is_connected:
                 ports=await asyncio.wait_for(device.sample(),16);state.put("ready",ports);live.stage("verified_port_sample");tries=0
-                if device.cap_ready and not device.uncertain:
+                if (device.cap_ready and not device.uncertain
+                        and all(type(ports[key].get("enabled")) is bool for key in live.PORTS)
+                        and ports["c1"]["enabled"] and ports["c2"]["enabled"]):
                     if box.sid is None:box.begin()
                     box.touch()
                     await box.service(device)
+                    if device.uncertain:
+                        live.stage("control_recovery_reconnecting")
+                        recovering=True
+                        break
+                elif box.sid is not None:
+                    box.clear()
                 await asyncio.sleep(1)
         except (PermissionError,live.CryptoError):fatal=True
         except Exception:pass
@@ -227,6 +249,9 @@ async def watch(state,box):
             try:await asyncio.wait_for(device.disconnect(),5)
             except Exception:pass
         if fatal:return
+        if recovering:
+            await asyncio.sleep(1)
+            continue  # New authenticated connection and mailbox session, never replay.
         tries+=1;await asyncio.sleep(min(60,5*2**min(tries,4)))
 
 def main():
