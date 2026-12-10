@@ -24,9 +24,10 @@ from cuktech_ultra.device import (
     TARGET_PDID, UUID_SERVICE_FE95, build_telemetry_reads,
     parse_mibeacon_fe95, protocol_id_to_str,
 )
-from cuktech_ultra.spec import SpecOpcode
+from cuktech_ultra.spec import PropertyReadReq, SpecOpcode
 
 PORTS = ("c1", "c2", "c3", "a")
+PORT_ENABLE_READ = PropertyReadReq(2, 16)
 ROUTES = {"/", "/app.js", "/style.css", "/api/status"}
 TELEMETRY = {(p.siid, p.piid) for p in build_telemetry_reads()}
 PORT_MEASUREMENTS = {(p.siid, p.piid) for p in build_telemetry_reads()[:4]}
@@ -47,9 +48,11 @@ def validate_read_frame(frame: bytes, tid: int) -> None:
         body = frame[6:]
         if 1 <= count <= len(TELEMETRY) and len(body) == 3 * count:
             fields = list(struct.iter_unpack("<BH", body))
+            if fields == [(PORT_ENABLE_READ.siid, PORT_ENABLE_READ.piid)]:
+                return
             if len(set(fields)) == count and set(fields) <= TELEMETRY:
                 return
-    raise PermissionError("only version exchange and the six telemetry fields are allowed")
+    raise PermissionError("only version exchange, telemetry and the port-enable GET are allowed")
 
 
 class ReadOnlyClient(CuktechUltraClient):

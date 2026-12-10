@@ -142,14 +142,31 @@ def long_strip(state, renderer):
         row = values.get(port, {})
         active = row.get("active") is True
         shared = bool(row.get("combined_into"))
-        color = COLORS[i] if active or shared else (157, 174, 194)
+        enabled = row.get("enabled")
+        if enabled is True:
+            # One tinted band across this column, not separate hardware tiles.
+            accent = COLORS[i]
+            for y in range(112):
+                tint = (0.22 - y * 0.00085)
+                base = (18 - y // 30, 23 - y // 25, 31 - y // 25)
+                draw.line((i * 200 + 1, y, i * 200 + 198, y),
+                          fill=tuple(round(b + c * tint) for b, c in zip(base, accent)))
+            color, watts_color, detail_color = accent, (250, 252, 255), (193, 211, 229)
+        elif enabled is False:
+            color, watts_color, detail_color = (112, 124, 141), (111, 122, 139), (100, 111, 126)
+        else:
+            color, watts_color, detail_color = (149, 164, 184), (188, 201, 218), (148, 164, 185)
         protocol = row.get("protocol")
-        if shared or row.get("combined_with"):
-            tag = "共享"
-        elif not row:
+        if not row:
             tag = "离线"
+        elif enabled is False:
+            tag = "已禁用"
+        elif enabled is not True:
+            tag = "开关未知"
+        elif shared or row.get("combined_with"):
+            tag = "共享"
         elif row.get("active") is False:
-            tag = "空闲"
+            tag = "已启用"
         elif isinstance(protocol, str) and not protocol.startswith("UNKNOWN"):
             tag = protocol.replace("_", " ")[:13]
         elif active:
@@ -173,8 +190,8 @@ def long_strip(state, renderer):
             main = f"{value} W" if value != "—" else "— W"
             detail = f'{num(row.get("voltage_v"))} V  ·  {num(row.get("current_a"))} A' if row else "无实时数据"
             font = figure
-        draw.text((left, 57), main, font=font, fill=(241, 248, 255) if active or shared else (186, 201, 219), anchor="lm")
-        draw.text((left, 91), detail, font=small, fill=(161, 181, 204), anchor="lm")
+        draw.text((left, 57), main, font=font, fill=watts_color, anchor="lm")
+        draw.text((left, 91), detail, font=small, fill=detail_color, anchor="lm")
 
     banner = encode_banner(canvas)
     if banner is None:

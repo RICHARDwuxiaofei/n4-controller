@@ -3,13 +3,14 @@ from __future__ import annotations
 import asyncio, ctypes as C, json, logging, os, re, sys, threading, time
 from ctypes import wintypes as W
 from pathlib import Path
-from monitor import (ROOT, ReadOnlyClient, StrictTransport, Status, make_server,
+from monitor import (ROOT, PORTS, PORT_ENABLE_READ, ReadOnlyClient, StrictTransport, Status, make_server,
                      MOCK_DEFAULT_TOKEN, TOKEN, validate_read_frame)
 from cuktech_ultra.ble_client import AUTH_CMD_LOGIN_START
 from cuktech_ultra.device import (UUID_CHAR_AUTH_CTRL,UUID_CHAR_AUTH_DATA,UUID_CHAR_SPEC_CMD,UUID_CHAR_SPEC_NOTIFY,
                                  UUID_CHAR_FIRMWARE, UUID_SERVICE_FE95,TARGET_PDID,parse_mibeacon_fe95)
 from cuktech_ultra.parcel import ACK_SUCCESS,ACK_READY,ACK_SINGLE_SUCCESS,ACK_RETRANSMIT_PREFIX
 from cuktech_ultra.crypto import CryptoError
+from cuktech_ultra.spec import SpecOpcode, SpecValueType, encode_get_properties
 from device_target import configured_mac, require_target
 TARGET=configured_mac()
 SNAP=ROOT/"runtime"/"status-live.json"
@@ -94,10 +95,40 @@ def decode_live_ports(rows):
         out["a"]={"voltage_v":None,"current_a":None,"power_w":None,"active":None,"protocol":None,"combined_into":"c3"}
     return out
 
+def decode_enable_mask(reply, tid):
+    """Use only a verified, solicited UINT8 reply; don't infer state from watts."""
+    if (reply.tid != tid or reply.version != 2 or reply.opcode != SpecOpcode.GET_PROPERTIES_RSP
+            or len(reply.properties) != 1):
+        return None
+    row = reply.properties[0]
+    if ((row.siid, row.piid, row.code, row.value_type) != (2, 16, 0, SpecValueType.UINT8)
+            or type(row.value) is not int or not 0 <= row.value <= 15):
+        return None
+    return row.value
+
+
 class Client(ReadOnlyClient):
+    async def _read_enable_mask(self):
+        if self._spec_version != 2:
+            return None
+        tid = self._next_tid()
+        frame = encode_get_properties(tid, [PORT_ENABLE_READ], version=2)
+        try:
+            reply = await asyncio.wait_for(self._send_spec_request(frame, tid), timeout=2.5)
+        except PermissionError:
+            raise
+        except (TimeoutError, OSError, ValueError, RuntimeError):
+            return None
+        return decode_enable_mask(reply, tid)
+
     async def sample(self):
         from cuktech_ultra.device import build_telemetry_reads
-        return decode_live_ports(await self.get_properties(build_telemetry_reads()))
+        ports = decode_live_ports(await self.get_properties(build_telemetry_reads()))
+        # Keep metering usable when a firmware version doesn't return the optional switch state.
+        mask = await self._read_enable_mask()
+        for i, port in enumerate(PORTS):
+            ports[port]["enabled"] = None if mask is None else bool(mask & (1 << i))
+        return ports
     async def _perform_standard_auth_login(self):
         stage("gatt_connected_begin_standardauth")
         await super()._perform_standard_auth_login()
