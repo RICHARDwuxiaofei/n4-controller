@@ -12,8 +12,8 @@ Windows 11 与 Python 3.12。功能是本机 BLE 遥测及 N4 的连续 800×112
 
 开源参考：[本仓库固定源码](ref-echoyang/UPSTREAM.md)、[cuktech-ble-server](https://github.com/kairui1108/cuktech-ble-server)（交叉核对遥测，不使用其远程控制 API）。
 
-## C3 / USB-A 可选关闭试用
+## C3 / USB-A 实体旋钮开关
 
-普通启动始终只读。可选控制需要退出当前只读采集器，再手动运行 python live_port_off.py --allow-read-query-frames --physical-off-c3-a，并使用名称含 PortOff 的 N4 启动器。不要让两套采集器同时运行。不提供 HTTP 控制入口。
+普通模式仍只读。双向模式需要先退出旧采集器，用同一 Windows 用户运行 `python live_port_off.py --allow-read-query-frames --physical-toggle-c3-a`，并用 `Start-N4-Charger-PortToggle.cmd` 打开 N4。旧 `PortOff` 模式仍只允许关闭；两个采集器不能同时运行。没有 HTTP 控制入口。
 
-只在充电页处理第 3/4 个旋钮的按下事件，分别单向关闭 C3 / USB-A，不能开启端口。C1/C2 完全不接受控制请求。C3 / USB-A 共用或另一口正在输出、状态未知或过期时拒绝关闭。开关位会以设备即时读数为基准，仅清对应的一位，其他位保持不变；写回失败不重试。固件重新协商及物理影响尚未验证；可用非关键小负载逐口确认，通过米家恢复。软件没有替用户触发任何真实 OFF。
+充电页旋钮 3 控 C3、旋钮 4 控 USB-A：亮时按一下关，暗时按一下开。只在两次读取一致后修改该口对应的一位，并在设备确认并回读后反馈。C1/C2 不接受控制请求；读数过期、另一口正在输出或检测到共用时不发指令。不自动重试。固件可能重新协商功率；首次请用非关键负载验证，必要时用米家切回。

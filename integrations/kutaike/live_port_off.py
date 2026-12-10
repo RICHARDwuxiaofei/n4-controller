@@ -1,4 +1,4 @@
-"""Optional, physical-button C3/A OFF extension; no HTTP/CLI control routes.
+"""Optional physical-button C3/A control, OFF or two-way; no HTTP control routes.
 This module never connects on import. Existing live_readonly remains unchanged."""
 from __future__ import annotations
 import asyncio, ctypes, hmac, json, math, os, re, secrets, stat, subprocess, sys, threading, time
@@ -8,33 +8,36 @@ from cuktech_ultra.ble_client import CuktechUltraClient
 from cuktech_ultra.spec import (SpecOpcode as Op, SpecValueType as Ty, PropertyReadReq as Read,
     PropertyWriteReq as Write, encode_get_properties, encode_set_properties, encode_protocol_exchange)
 FLAGS=["--allow-read-query-frames","--physical-off-c3-a"]
+TOGGLE_FLAGS=["--allow-read-query-frames","--physical-toggle-c3-a"]
 IDS=re.compile("[0-9a-f]{32}")
 BITS={"c3":4,"a":8}
 MAIL=live.ROOT/"private"/"port-off"
-R_STAT={"off","already_off","shared","unavailable","failed"}
+R_STAT={"on","already_on","off","already_off","shared","unavailable","failed"}
 GETS=(Read(2,16),Read(2,3),Read(2,4))
 def fresh(ts,now):
     return type(ts) in (int,float) and now-5<=ts<=now and math.isfinite(ts)
 def mask_ok(mask):
     return type(mask) is int and 0<=mask<=15 and mask&3==3
 
-def safe_target(port,fields):
-    if port not in BITS or set(fields)!={16,3,4} or not mask_ok(fields[16]): return "unavailable"
+def safe_target(port,fields,*,enable=False):
+    if type(enable) is not bool or port not in BITS or set(fields)!={16,3,4} or not mask_ok(fields[16]): return "unavailable"
     for i in (3,4):
         r=fields[i]
         if type(r) is not int or not 0<=r<=0xffffffff or (r&255) not in (0,1,0x11): return "unavailable"
     if any(fields[i]&255==0x11 for i in (3,4)): return "shared"
     other=fields[4 if port=="c3" else 3]
     if other&255 or other>>16: return "shared"
-    if not fields[16]&BITS[port]:
-        target=fields[3 if port=="c3" else 4]
-        return "unavailable" if target&255 or target>>16 else "already_off"
+    enabled=bool(fields[16]&BITS[port])
+    target=fields[3 if port=="c3" else 4]
+    if not enabled and (target&255 or target>>16): return "unavailable"
+    if enabled==enable: return "already_on" if enable else "already_off"
     return "ok"
 
 class Capped(live.Client):
     # CLOSED for control until a real version exchange and authenticated identity are proven.
     cap_ready=False
     uncertain=False
+    allow_enable=False
     async def _exchange_protocol_version(self):
         self.cap_ready=False
         tid=self._next_tid()
@@ -60,15 +63,17 @@ class Capped(live.Client):
             rv[row.piid]=row.value
         if set(rv)!={16,3,4} or not mask_ok(rv[16]): raise ValueError()
         return rv
-    async def commit_once(self,port,fields,deadline):
+    async def commit_once(self,port,fields,deadline,*,enable=False):
         # Only called from the serialized physical mailbox state machine after two matching reads.
         if not self.is_connected or not self.cap_ready or self.uncertain or self._spec_version!=2 or self._spec_lock.locked(): raise PermissionError()
-        if safe_target(port,fields)!="ok" or time.monotonic()>=deadline: raise PermissionError()
-        before=fields[16]; after=before & ~BITS[port]
-        if before ^ after != BITS[port] or (before&3)!=(after&3) or after>=before: raise PermissionError()
+        if type(enable) is not bool or (enable and not self.allow_enable): raise PermissionError()
+        if safe_target(port,fields,enable=enable)!="ok" or time.monotonic()>=deadline: raise PermissionError()
+        before=fields[16]; bit=BITS[port]
+        after=(before | bit) if enable else (before & ~bit)
+        if before ^ after != bit or (before&3)!=(after&3) or bool(after&bit)!=enable: raise PermissionError()
         tid=self._next_tid()
         frame=encode_set_properties(tid,[Write(2,16,Ty.UINT8,after)],version=2)
-        # Only this narrowly constructed OFF frame enters the underlying encrypted request path.
+        # Only this single-target frame enters the underlying encrypted request path.
         # Exactly one logical transaction. Protocol-requested missing-fragment ACK is not a logical retry.
         rsp=await CuktechUltraClient._send_spec_request(self,frame,tid)
         if rsp.tid!=tid or rsp.opcode!=Op.SET_PROPERTIES_RSP or rsp.version!=2 or len(rsp.properties)!=1: raise RuntimeError()
@@ -76,23 +81,27 @@ class Capped(live.Client):
         if (p.siid,p.piid,p.code)!=(2,16,0): raise RuntimeError()
         return after
 
-async def perform(client,port,deadline,still_valid):
-    if port not in BITS or not still_valid() or time.monotonic()>=deadline: return "unavailable"
+async def perform(client,port,deadline,still_valid,*,enable=False):
+    if (type(enable) is not bool or (enable and not getattr(client,"allow_enable",False))
+            or port not in BITS or not still_valid() or time.monotonic()>=deadline): return "unavailable"
     try:
         a=await client.mask_fields()
-        result=safe_target(port,a)
+        result=safe_target(port,a,enable=enable)
         if result!="ok": return result
         b=await client.mask_fields()
         if b[16]!=a[16]: return "unavailable"
-        result=safe_target(port,b)
+        result=safe_target(port,b,enable=enable)
         if result!="ok": return result
         if not still_valid() or time.monotonic()>=deadline: return "unavailable"
     except Exception: return "unavailable"
     try:
-        expected=await client.commit_once(port,b,deadline)
+        if enable:
+            expected=await client.commit_once(port,b,deadline,enable=True)
+        else:
+            expected=await client.commit_once(port,b,deadline)
         post=await client.mask_fields()
         if post.get(16)!=expected: raise RuntimeError()
-        return "off"
+        return "on" if enable else "off"
     except Exception:
         # Ambiguous ACK/readback: no retry, no compensating write; require new session.
         client.uncertain=True
@@ -134,7 +143,8 @@ def read_obj(path):
     return json.loads(data,object_pairs_hook=strict)
 
 class Box:
-    def __init__(self,path):
+    def __init__(self,path,*,allow_enable=False):
+        self.allow_enable=allow_enable is True
         self.path=path; self.sid=None; self.used=set(); self.began=0.; self.last_heartbeat=0.
     def check(self):
         if self.path!=MAIL and self.path.parts[-1]!="port-off": raise PermissionError()
@@ -154,10 +164,16 @@ class Box:
     def touch(self):
         if self.sid is None: raise RuntimeError()
         now=time.time()
-        self.write("session.json",dict(version=1,session=self.sid,updated_at=now)); self.last_heartbeat=now
+        marker=dict(version=1,session=self.sid,updated_at=now)
+        if self.allow_enable: marker["two_way"]=True
+        self.write("session.json",marker); self.last_heartbeat=now
     def valid(self,doc):
         now=time.time()
-        return self.sid is not None and type(doc) is dict and set(doc)=={"version","session","port","requested_at"} and type(doc["version"]) is int and doc["version"]==1 and type(doc["session"]) is str and IDS.fullmatch(doc["session"]) is not None and hmac.compare_digest(doc["session"],self.sid) and type(doc["port"]) is str and doc["port"] in BITS and fresh(doc["requested_at"],now) and doc["requested_at"]>=self.began and fresh(self.last_heartbeat,now)
+        if type(doc) is not dict: return False
+        required={"version","session","port","requested_at"}
+        if set(doc)!=required and not (self.allow_enable and set(doc)==required|{"enable"}
+                                      and doc["enable"] is True): return False
+        return self.sid is not None and type(doc["version"]) is int and doc["version"]==1 and type(doc["session"]) is str and IDS.fullmatch(doc["session"]) is not None and hmac.compare_digest(doc["session"],self.sid) and type(doc["port"]) is str and doc["port"] in BITS and fresh(doc["requested_at"],now) and doc["requested_at"]>=self.began and fresh(self.last_heartbeat,now)
     def take(self):
         self.check()
         if self.sid is None:return
@@ -179,7 +195,9 @@ class Box:
     async def service(self,device):
         for rid,doc in self.take():
             deadline=time.monotonic()+max(0.,5-(time.time()-doc["requested_at"]))
-            result=await perform(device,doc["port"],deadline,lambda:self.valid(doc) and device.is_connected and not device.uncertain)
+            result=await perform(device,doc["port"],deadline,
+                                 lambda:self.valid(doc) and device.is_connected and not device.uncertain,
+                                 enable=doc.get("enable") is True)
             self.write(rid+".result.json",dict(version=1,session=doc["session"],port=doc["port"],status=result,updated_at=time.time()))
             if device.uncertain: self.clear(); break
 
@@ -189,6 +207,7 @@ async def watch(state,box):
         box.clear()
         try: device=Capped(live.Transport(),live.credential())
         except Exception: live.stage("local_credential_unavailable");state.put("offline");return
+        device.allow_enable=box.allow_enable
         state.put("connecting")
         fatal=False
         try:
@@ -211,7 +230,9 @@ async def watch(state,box):
         tries+=1;await asyncio.sleep(min(60,5*2**min(tries,4)))
 
 def main():
-    if sys.argv[1:]!=FLAGS:raise SystemExit("Requires --allow-read-query-frames --physical-off-c3-a")
+    flags=sys.argv[1:]
+    if flags not in (FLAGS,TOGGLE_FLAGS):
+        raise SystemExit("Requires --allow-read-query-frames and exactly one physical-button mode")
     live.require_target(live.TARGET)
     class Shell:
         def json(self):return self.state.json()
@@ -219,7 +240,7 @@ def main():
     # Bind first; if the read-only service owns 18747, exit before touching mailbox, credentials or BLE.
     with live.make_server(18747,sh) as server:
         plain(MAIL.parent.parent,True);plain(MAIL.parent,True);MAIL.mkdir(exist_ok=True)
-        protect_directory(MAIL); box=Box(MAIL);box.clear()
+        protect_directory(MAIL); box=Box(MAIL,allow_enable=flags==TOGGLE_FLAGS);box.clear()
         sh.state=live.Status("live",live.SNAP)
         def run():
             async def worker():

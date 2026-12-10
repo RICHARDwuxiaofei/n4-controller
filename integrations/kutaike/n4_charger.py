@@ -20,7 +20,7 @@ SNAPSHOT = ROOT / "runtime" / "status.json"
 LIVE_SNAPSHOT = ROOT / "runtime" / "status-live.json"
 OFF_INBOX = ROOT / "private" / "port-off"
 OFF_KNOBS = {3: "c3", 4: "a"}
-OFF_LABELS = {"off": "已关闭", "already_off": "已关闭", "shared": "共用保护",
+OFF_LABELS = {"on": "已开启", "already_on": "已开启", "off": "已关闭", "already_off": "已关闭", "shared": "共用保护",
               "unavailable": "未就绪", "failed": "未确认"}
 UUID_HEX = re.compile(r"[0-9a-f]{32}")
 PORTS = ("c1", "c2", "c3", "a")
@@ -77,7 +77,7 @@ def small_json(path):
         return {}
 
 
-def enqueue_port_off(port, state, *, inbox=OFF_INBOX, now=None):
+def enqueue_port_off(port, state, *, inbox=OFF_INBOX, now=None, toggle=False):
     if port not in OFF_KNOBS.values() or state.get("source") != "live":
         return None, "仅只读"
     rows = state.get("ports", {})
@@ -96,16 +96,26 @@ def enqueue_port_off(port, state, *, inbox=OFF_INBOX, now=None):
             or not isinstance(session, str) or UUID_HEX.fullmatch(session) is None
             or type(stamp) not in (float, int) or not 0 <= now - stamp < 8):
         return None, "未解锁"
+    enable = False
+    if toggle:
+        if marker.get("two_way") is not True:
+            return None, "未解锁"
+        if type(row.get("enabled")) is not bool:
+            return None, "开关未知"
+        enable = not row["enabled"]
     ask_id = uuid.uuid4().hex
     temp = inbox / (ask_id + ".pending")
     output = inbox / (ask_id + ".json")
     try:
         with temp.open("x", encoding="utf-8") as handle:
-            json.dump({"version": 1, "session": session, "port": port, "requested_at": now}, handle)
+            request = {"version": 1, "session": session, "port": port, "requested_at": now}
+            if enable:
+                request["enable"] = True
+            json.dump(request, handle)
         temp.replace(output)
     except OSError:
         return None, "提交失败"
-    return (ask_id, session, now), "请求中"
+    return (ask_id, session, now), ("开启中" if enable else "请求中")
 
 
 def port_off_reply(request, port, *, inbox=OFF_INBOX, now=None):
@@ -220,7 +230,9 @@ def load_n4(n4):
     return importlib.import_module("app"), importlib.import_module("src.renderer")
 
 
-def mixin(app, renderer, snapshot_reader=None, start_on_charger=False, allow_port_off=False, charger_slot=None):
+def mixin(app, renderer, snapshot_reader=None, start_on_charger=False, allow_port_off=False, charger_slot=None, allow_port_toggle=False):
+    allow_port_off = allow_port_off or allow_port_toggle
+
     class ChargerN4(app.N4App):
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
@@ -253,7 +265,8 @@ def mixin(app, renderer, snapshot_reader=None, start_on_charger=False, allow_por
             if port in self._off_requests or now_mono - self._off_last_input.get(port, -100.0) < 1.5:
                 return
             self._off_last_input[port] = now_mono
-            request, notice = enqueue_port_off(port, snapshot_reader())
+            options = {"toggle": True} if allow_port_toggle else {}
+            request, notice = enqueue_port_off(port, snapshot_reader(), **options)
             if request is not None:
                 self._off_requests[port] = request
             self._off_notices[port] = (notice, now_mono + (12 if request is not None else 4))
@@ -348,13 +361,15 @@ def main():
     parser.add_argument("--gui", action="store_true", help="Launch the existing N4 control panel with the charger page.")
     parser.add_argument("--charger-page", action="store_true", help="Start on the charger page.")
     parser.add_argument("--charger-live", action="store_true", help="Use live telemetry only, never the demo snapshot.")
-    parser.add_argument("--charger-port-off", action="store_true", help="Opt in to physical knob 3/4 one-way OFF for C3 or USB-A only.")
+    controls = parser.add_mutually_exclusive_group()
+    controls.add_argument("--charger-port-off", action="store_true", help="Physical knob 3/4 OFF only.")
+    controls.add_argument("--charger-port-toggle", action="store_true", help="Physical knob 3/4 two-way switching for C3 or USB-A only.")
     parser.add_argument("--charger-slot", type=int, help="Insert the charger at this 1-based page number; default appends it.")
     args, passthrough = parser.parse_known_args()
     if args.charger_slot is not None and args.charger_slot < 1:
         parser.error("--charger-slot must be 1 or greater")
-    if args.charger_port_off and not args.charger_live:
-        parser.error("--charger-port-off requires --charger-live")
+    if (args.charger_port_off or args.charger_port_toggle) and not args.charger_live:
+        parser.error("Physical port control requires --charger-live")
     app, renderer = load_n4(args.n4_root)
     reader = (lambda: snapshot(LIVE_SNAPSHOT, expected_source="live")) if args.charger_live else None
     if args.preview:
@@ -362,7 +377,8 @@ def main():
         preview(renderer, path, reader)
         print(path)
         return 0
-    app.N4App = mixin(app, renderer, reader, args.charger_page, args.charger_port_off, args.charger_slot)
+    app.N4App = mixin(app, renderer, reader, args.charger_page, args.charger_port_off, args.charger_slot,
+                     allow_port_toggle=args.charger_port_toggle)
     sys.argv = [sys.argv[0], *passthrough]
     if args.gui:
         runpy.run_path(str(Path.cwd() / "gui.pyw"), run_name="__main__")
