@@ -48,6 +48,10 @@ KEY_IMAGE_HEIGHT: int = 112
 #: N4 底部触摸条 4 个副屏槽位单格尺寸（176×112 JPEG，旋转 180°，本机实测确认）
 STRIP_IMAGE_WIDTH: int = 176
 STRIP_IMAGE_HEIGHT: int = 112
+# Exact 6602:1001 N4 verified by owner: a single BAT image at slot 1
+# reaches the gaps as well. This is an ordinary volatile image, never LOG.
+FULL_STRIP_WIDTH: int = 800
+FULL_STRIP_JPEG_LIMIT: int = 9000
 
 #: N4 逻辑键位（1..10 = 上排1..5、下排1..5）到硬件图像槽位（BAT/CLE 的 key_id）的映射。
 #: 实测与官方 StreamDockN4._IMAGE_KEY_MAP 完全一致：

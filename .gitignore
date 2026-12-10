@@ -31,3 +31,17 @@ screenshots/
 *.swp
 Thumbs.db
 desktop.ini
+
+# Local charger identities, credentials, telemetry and opt-in control inbox
+private/
+runtime/
+publish/
+scan-result.json
+.env
+.env.*
+*.dpapi
+*.key
+*.pem
+*.pfx
+*.p12
+*.jks

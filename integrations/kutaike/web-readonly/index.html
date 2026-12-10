@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>酷态科 · 充电看板</title><link rel="stylesheet" href="/style.css"></head>
+<body><main>
+<header><div><p class="tag">POWER MONITOR / AD1204U</p><h1>酷态科 10 Ultra</h1></div><div id="status" role="status">正在连接</div></header>
+<section class="overview"><div><p class="tag">总输出</p><p class="power" id="total">— <span>W</span></p></div><div class="chart"><canvas id="trace" width="500" height="120" role="img" aria-label="最近两分钟总功率趋势"></canvas><p id="sampleTime">等待数据</p></div></section>
+<section class="ports" id="ports" aria-label="端口实时读数"></section>
+<footer>本机只读 · 不提供端口开关或设置操作 · 功率按设备报告的电压 × 电流换算</footer>
+</main><script src="/app.js"></script></body>
+</html>

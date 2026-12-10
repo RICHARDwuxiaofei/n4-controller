@@ -17,6 +17,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from src.actions import ensure_profiles
+
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_FILE = ROOT / "config.json"
 EXAMPLE_FILE = ROOT / "config.example.json"
@@ -35,12 +37,22 @@ DEFAULTS: dict[str, Any] = {
         "scenes": ["Scene 1", "Scene 2", "Scene 3", "Scene 4"],
     },
     "icons": {
-        # 自定义图标目录。留空 = 用内置文字渲染，不依赖原厂软件
+        "use_custom": False,
+        # 开启自定义图标后，从此目录解析相对路径。
         "dir": "",
         "scene1_on": "",
         "scene1_off": "",
         "scene2_on": "",
         "scene2_off": "",
+    },
+    "discord": {
+        "enabled": True,
+        "client_id": "",
+        "client_secret": "",
+        "access_token": "",
+        "hotkey_fallback": True,
+        "mute_hotkey": "ctrl+shift+m",
+        "deaf_hotkey": "ctrl+shift+d",
     },
     "ui": {
         "tray": True,
@@ -93,6 +105,9 @@ def load_config(path: str | Path | None = None, *, quiet: bool = False) -> dict:
         scenes.append(f"Scene {len(scenes) + 1}")
     cfg["scenes"] = scenes[:4]
 
+    # 确保配置档 / 多页 / 10键+4旋钮结构完整
+    ensure_profiles(cfg)
+
     return cfg
 
 
@@ -110,9 +125,3 @@ def write_personal_config(path: str | Path | None = None, **overrides) -> Path:
         encoding="utf-8",
     )
     return target
-
-
-if __name__ == "__main__":  # 手动检查合并结果
-    import pprint
-
-    pprint.pprint(load_config())

@@ -1,0 +1,1 @@
+Vendored implementation subset of [CUKTECH-10-Ultra](https://github.com/echoyang666/CUKTECH-10-Ultra), revision e023072c547e8d315114caa5240c6403c7367fd3. See LICENSE (MIT). The upstream CLI, web control server and assets are not packaged. Use the guarded scripts, not the vendor API directly.

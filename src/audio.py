@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from src.output_pair import FIRST_OUTPUT, SECOND_OUTPUT, WindowsOutputs, audio_thread_com, switch_outputs
+
 from comtypes import CLSCTX_ALL
 from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
 
@@ -64,6 +66,18 @@ class SystemAudio:
 
     def get_mic(self) -> AudioLevel:
         return self._read_endpoint(self._get_mic_vol)
+
+    def toggle_output_pair(self, params: dict) -> tuple[bool, str]:
+        try:
+            with audio_thread_com():
+                target = switch_outputs(WindowsOutputs(), params.get("first", FIRST_OUTPUT),
+                                        params.get("second", SECOND_OUTPUT))
+            return True, target.name
+        except Exception as exc:
+            return False, str(exc)
+        finally:
+            # Follow the new render endpoint with the existing speaker knob, not the old cached COM interface.
+            self._spk = None
 
     def change_speaker(self, delta: int) -> AudioLevel:
         cur = self.get_speaker()

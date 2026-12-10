@@ -298,6 +298,20 @@ class StreamDock:
         hw_slot = protocol.strip_to_image_slot(slot)
         self.set_slot_image(hw_slot, jpeg_bytes, chunk_delay=chunk_delay, refresh=refresh)
 
+    def set_strip_banner(self, jpeg_bytes: bytes, refresh: bool = True) -> None:
+        """Send a verified-size 800×112 JPEG to the volatile strip layer on regular N4."""
+        if (self.vid, self.pid) != (DEFAULT_VID, DEFAULT_PID):
+            raise ValueError("Full-width strip is verified only for MBox-N4 6602:1001")
+        if not (4 <= len(jpeg_bytes) <= protocol.FULL_STRIP_JPEG_LIMIT
+                and jpeg_bytes.startswith(b"\xff\xd8") and jpeg_bytes.endswith(b"\xff\xd9")):
+            raise ValueError("Unusable N4 strip JPEG")
+        for packet in (protocol.image_header(len(jpeg_bytes), 1), *protocol.chunks(
+                jpeg_bytes, size=protocol.IMAGE_PACKET_SIZE)):
+            if self.write(packet) != OUTPUT_PAYLOAD_SIZE + 1:
+                raise OSError("Incomplete strip-image HID write")
+        if refresh and self.refresh() != OUTPUT_PAYLOAD_SIZE + 1:
+            raise OSError("Incomplete strip-image refresh")
+
     def set_boot_logo(self, bgr_bytes: bytes, chunk_delay: float = 0.0) -> None:
         """下发开机图（写入 ROM，谨慎调用，勿用于动态刷新）。"""
         self.write(protocol.boot_logo_header())

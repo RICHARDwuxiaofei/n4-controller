@@ -199,7 +199,7 @@ C:\Program Files (x86)\StreamDock\
 └── ...
 ```
 
-**运行时数据**（`%APPDATA%` 即 `C:\Users\<你>\AppData\Roaming`）：
+**运行时数据**（`%APPDATA%` 即 `%USERPROFILE%\AppData\Roaming`）：
 
 ```
 %APPDATA%\HotSpot\StreamDock\
@@ -262,7 +262,7 @@ C:\Program Files (x86)\StreamDock\
 ## 6. 代码地图
 
 ```
-D:\CODE\N4
+<仓库目录>
 ├── HANDOFF.md              ← 本文档
 ├── README.md               项目背景、为什么要重写（数据详实，可对外讲）
 ├── app.py                  ★ 主程序：OBS 控制 + 音量 + 旋钮联动（GUI 就是给它套壳）

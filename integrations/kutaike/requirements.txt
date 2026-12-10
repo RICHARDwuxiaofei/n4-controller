@@ -1,0 +1,2 @@
+-r monitor-requirements.lock.txt
+httpx>=0.27,<1

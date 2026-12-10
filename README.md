@@ -1,5 +1,11 @@
 # MBox-N4 控制程序（StreamDock 轻量替代）
 
+## 桌面控制面板与可选充电器集成
+
+- 控制面板含 OBS 截图、录制、音源切换、系统设备切换、按键动效、旋钮、媒体控制、网易云歌词和 Discord 本地 RPC。可自行绑定，不会向已有个人页面注入示例布局。
+- Discord 凭据、OBS 密码和设备名称仅在本机配置。仓库用通用起始页，不带个人页面、背景、配置、快捷词、账号资料或日志。
+- 酷态科 AD1204U 通过 BLE 测量，展示在 Web 看板和 N4 一整条长屏。[安装与边界](integrations/kutaike/README.md)
+
 > ## 👉 接手开发请先读 [`HANDOFF.md`](HANDOFF.md)
 >
 > 那里有当前进度、**GUI 任务书（第 9 节）**、踩坑清单和下一步建议。本文只讲背景和上手。
@@ -63,7 +69,7 @@
 ## 快速开始
 
 ```bash
-cd D:\CODE\N4
+cd <仓库目录>
 
 python -m venv .venv
 .venv\Scripts\activate
@@ -88,7 +94,7 @@ python tools/probe.py
 ## 目录结构
 
 ```
-D:\CODE\N4
+<仓库目录>
 ├── HANDOFF.md               ★ 交接文档：进度、阻塞点、踩坑清单、下一步
 ├── README.md                本文件：项目背景、进度、上手
 ├── requirements.txt

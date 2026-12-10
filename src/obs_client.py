@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 from dataclasses import dataclass
@@ -194,6 +195,21 @@ class OBSController:
             return None
         target = not st.studio_mode
         ok, _ = self._call("set_studio_mode_enabled", target)
+        return target if ok else None
+
+    def change_input_gain(self, input_name: str, delta_db: float) -> float | None:
+        """Adjust only a named OBS input; never change Windows mixer or capture settings."""
+        if not input_name.strip() or not math.isfinite(delta_db):
+            return None
+        ok, res = self._call("get_input_volume", input_name)
+        level = getattr(res, "input_volume_db", None)
+        if not ok or isinstance(level, bool) or not isinstance(level, (int, float)) or not math.isfinite(level):
+            return None
+        # Don't add boost or make a large jump if a manually set value is outside the range.
+        target = round(max(min(-60.0, level), min(max(0.0, level), level + delta_db)), 2)
+        if target == level:
+            return float(level)
+        ok, _ = self._call("set_input_volume", input_name, vol_db=target)
         return target if ok else None
 
     def toggle_input_mute(self, input_name: str) -> bool | None:
