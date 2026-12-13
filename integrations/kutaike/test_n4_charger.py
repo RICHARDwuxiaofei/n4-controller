@@ -66,6 +66,8 @@ class RendererTests(unittest.TestCase):
                 return self._current_profile()["pages"][self.page]
             def _tick_player(self, sd):
                 pass
+            def _emit_snapshot(self):
+                pass
             def render_strip_slot(self, sd, slot, refresh=True):
                 sd.calls.append(("stock-slot", slot, refresh))
             def render_all_strips(self, sd, refresh=True):
